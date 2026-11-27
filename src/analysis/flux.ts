@@ -14,6 +14,8 @@ export interface FluxResult {
   novelty: Float32Array;
   /** Per-band spectral flux, BAND_COUNT arrays of the same length. */
   bands: Float32Array[];
+  /** Per-band level (mean log magnitude) per frame; used to find sustained sounds for long notes. */
+  bandLevel: Float32Array[];
 }
 
 const DECIM_TAPS = (() => {
@@ -93,8 +95,16 @@ export function spectralFlux(samples: Float32Array, inputRate: number, frameRate
   for (let b = 0; b < BAND_COUNT; b++) bands.push(new Float32Array(nFrames));
   const gamma = 100 / (winSum / 2);
   const bandSum = new Float64Array(BAND_COUNT);
+  const bandLevel: Float32Array[] = [];
+  for (let b = 0; b < BAND_COUNT; b++) bandLevel.push(new Float32Array(nFrames));
+  const binsInBand = new Float64Array(BAND_COUNT);
+  for (let k = 1; k < half; k++) binsInBand[bandOfBin[k]]++;
+  const levelSum = new Float64Array(BAND_COUNT);
 
   const processFrame = (n: number, cur: Float32Array) => {
+    levelSum.fill(0);
+    for (let k = 1; k < half; k++) levelSum[bandOfBin[k]] += cur[k];
+    for (let b = 0; b < BAND_COUNT; b++) bandLevel[b][n] = binsInBand[b] ? levelSum[b] / binsInBand[b] : 0;
     if (n < LAG) return;
     const ref = hist[(n - LAG) % (LAG + 1)];
     bandSum.fill(0);
@@ -143,5 +153,6 @@ export function spectralFlux(samples: Float32Array, inputRate: number, frameRate
     timeOffset: 0,
     novelty,
     bands,
+    bandLevel,
   };
 }

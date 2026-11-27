@@ -8,47 +8,54 @@ export class SongPlayer {
   private source: AudioBufferSourceNode | null = null;
   private startAt = 0;
   playing = false;
+  /** Music (and calibration clicks) after the analyser, so visuals don't depend on the volume. */
+  private musicGain: GainNode;
+  /** Key-press sounds. */
+  private sfxGain: GainNode;
+  /** While true (game paused) resume() is ignored, so a click on the page can't restart the song. */
+  hold = false;
 
   constructor() {
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 512;
     this.analyser.smoothingTimeConstant = 0.6;
-    this.analyser.connect(this.ctx.destination);
+    this.musicGain = this.ctx.createGain();
+    this.sfxGain = this.ctx.createGain();
+    this.analyser.connect(this.musicGain).connect(this.ctx.destination);
+    this.sfxGain.connect(this.ctx.destination);
   }
 
-  private tick: AudioBuffer | null = null;
+  /** Volumes from 0 to 1, applied on a squared curve so the slider feels even. */
+  setVolumes(music: number, sfx: number): void {
+    this.musicGain.gain.value = music * music;
+    this.sfxGain.gain.value = sfx * sfx;
+  }
 
   /**
-   * Short key-press sound ("tok"), played right away on its own path to the speakers
-   * (not through the analyser). Lanes get slightly different pitches.
+   * Plays a short sound right away on the effects path (not through the analyser).
+   * `cutoff` (Hz) adds a low-pass filter so quiet parts of a song get a softer sound.
    */
-  hitSound(lane: number, volume = 0.5): void {
+  playSfx(buf: AudioBuffer, gain = 1, rate = 1, cutoff = 0): void {
     if (this.ctx.state !== 'running') return;
-    if (!this.tick) {
-      const sr = this.ctx.sampleRate;
-      const n = Math.round(sr * 0.06);
-      const b = this.ctx.createBuffer(1, n, sr);
-      const d = b.getChannelData(0);
-      let seed = 7;
-      for (let i = 0; i < n; i++) {
-        const t = i / sr;
-        seed = (seed * 16807) % 2147483647;
-        const noise = (seed / 2147483647) * 2 - 1;
-        d[i] = 0.7 * Math.sin(2 * Math.PI * 1150 * t) * Math.exp(-t * 70) + 0.35 * noise * Math.exp(-t * 400);
-      }
-      this.tick = b;
-    }
     const src = this.ctx.createBufferSource();
-    src.buffer = this.tick;
-    src.playbackRate.value = [1, 1.12, 1.26, 1.41][lane] ?? 1;
-    const gain = this.ctx.createGain();
-    gain.gain.value = volume;
-    src.connect(gain).connect(this.ctx.destination);
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = this.ctx.createGain();
+    g.gain.value = gain;
+    let node: AudioNode = src;
+    if (cutoff > 0 && cutoff < 18000) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = cutoff;
+      node = node.connect(f);
+    }
+    node.connect(g).connect(this.sfxGain);
     src.start();
   }
 
   async resume(): Promise<void> {
+    if (this.hold) return;
     if (this.ctx.state !== 'running') await this.ctx.resume();
   }
 

@@ -1,6 +1,7 @@
 import { trackBeats } from './beats';
 import { buildChart, DIFFICULTIES, type Difficulty, type Note } from './chart';
 import { spectralFlux } from './flux';
+import { barSections, buildOneKeyChart, loudnessCurve, makePitchFinder } from './onekey';
 import { normalizeCurve, pickPeaks, type Onset } from './onset';
 import { estimateTempo, type TempoPoint } from './tempo';
 import { now } from './util';
@@ -30,6 +31,10 @@ export interface AnalysisResult {
   bpm: number;
   tempoCurve: TempoPoint[];
   charts: Record<Difficulty, Note[]>;
+  /** Rhythm-first charts for the 1-key mode (see onekey.ts). */
+  oneKey: Record<Difficulty, Note[]>;
+  /** Section index per bar (4 beats), from loudness changes. */
+  barSection: number[];
   timings: AnalysisTimings;
 }
 
@@ -109,7 +114,20 @@ export function analyze(samples: Float32Array, sampleRate: number): AnalysisResu
   const duration = samples.length / sampleRate;
   const bandsNorm = flux.bands.map(normalizeCurve);
   const charts = {} as Record<Difficulty, Note[]>;
-  for (const d of DIFFICULTIES) charts[d] = buildChart(onsets, beats, bandsNorm, duration, d);
+  for (const d of DIFFICULTIES) charts[d] = buildChart(onsets, beats, bandsNorm, duration, d, flux.bandLevel, flux.frameRate);
+  const loud = loudnessCurve(flux.bandLevel);
+  const bars: number[] = [];
+  for (let b = 0; b * 4 < beats.length - 1; b++) {
+    const f0 = Math.max(0, Math.floor(beats[b * 4] * flux.frameRate));
+    const f1 = Math.min(loud.length, Math.max(f0 + 1, Math.floor(beats[Math.min(beats.length - 1, b * 4 + 4)] * flux.frameRate)));
+    let sum = 0;
+    for (let f = f0; f < f1; f++) sum += loud[f];
+    bars.push(f1 > f0 ? sum / (f1 - f0) : 0);
+  }
+  const barSection = barSections(bars);
+  const pitchAt = makePitchFinder(samples, sampleRate);
+  const oneKey = {} as Record<Difficulty, Note[]>;
+  for (const d of DIFFICULTIES) oneKey[d] = buildOneKeyChart(onsets, beats, bandsNorm, flux.bandLevel, flux.frameRate, d, bars, barSection, pitchAt);
   const wave = wavePeaks(samples, Math.max(1, Math.min(WAVE_MAX_POINTS, Math.round(duration * WAVE_PER_SEC))));
   const t5 = now();
   return {
@@ -124,6 +142,8 @@ export function analyze(samples: Float32Array, sampleRate: number): AnalysisResu
     bpm,
     tempoCurve,
     charts,
+    oneKey,
+    barSection,
     timings: { flux: t1 - t0, onsets: t2 - t1, tempo: t3 - t2, beats: t4 - t3, chart: t5 - t4, total: t5 - t0 },
   };
 }

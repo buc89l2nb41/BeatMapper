@@ -55,10 +55,14 @@ for (let bar = 0; bar < BARS; bar++) {
       if (bar === 15) m.snare(t + BEAT / 2, 0.25 + 0.05 * b);
     }
   }
-  if (brk || drop) {
+  if (brk) {
+    // held notes in the break: long notes in the chart
+    m.swell(t0, chord[2] + 24, BEAT * 2.5, 0.13);
+  }
+  if (drop) {
     const motif = bar % 2 === 0 ? MOTIF_A : MOTIF_B;
     for (const [step, midi, len] of motif) {
-      m.lead(t0 + step * S16, midi + (chord[0] === 53 ? -4 : chord[0] === 48 ? -2 : 0), len * S16, brk ? 0.12 : 0.15);
+      m.lead(t0 + step * S16, midi + (chord[0] === 53 ? -4 : chord[0] === 48 ? -2 : 0), len * S16, 0.15);
     }
   }
   if (outro) {

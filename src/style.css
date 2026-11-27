@@ -73,3 +73,27 @@ body.playing #bar .controls { opacity: 0; pointer-events: none; transition: opac
   font-size: 96px; font-weight: 700; color: var(--text); text-shadow: 0 0 24px rgba(0, 0, 0, 0.8);
   pointer-events: none; z-index: 6;
 }
+input.vol-music, input.vol-sfx { width: 80px; vertical-align: middle; accent-color: #4dd5ff; }
+#pause-menu .vol-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+#pause-menu .vol-row input { width: 140px; }
+.keys-test-head { font-size: 13px; margin: 4px 0 6px; }
+.keys-test-head small { display: block; color: var(--dim, #8189a6); font-size: 11px; margin-top: 2px; }
+#keys-test { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
+.test-chip {
+  min-width: 34px; padding: 6px 8px; border-radius: 6px; text-align: center; font: 600 13px ui-monospace, monospace;
+  border: 1px solid var(--lane); color: var(--lane); background: transparent; transition: background 0.05s;
+}
+.test-chip.on { background: var(--lane); color: #06070d; box-shadow: 0 0 12px var(--lane); }
+.test-info { width: 100%; font-size: 12px; color: var(--dim, #8189a6); }
+#pause-menu select { min-width: 140px; }
+.speed-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
+.speed-wrap .sp-val { color: var(--text); }
+.speed-ctl { display: inline-flex; align-items: center; gap: 2px; }
+.speed-ctl button { width: 26px; padding: 4px 0; font-weight: 700; }
+.speed-ctl button:disabled { opacity: 0.35; cursor: default; }
+.speed-ctl .sp-val { min-width: 42px; text-align: center; font: 600 13px ui-monospace, monospace; }
+#speed-toast {
+  position: fixed; left: 50%; top: 18%; transform: translateX(-50%); padding: 8px 16px; border-radius: 8px;
+  background: rgba(14, 17, 30, 0.88); border: 1px solid var(--line); font: 700 18px ui-monospace, monospace;
+  pointer-events: none; z-index: 7;
+}

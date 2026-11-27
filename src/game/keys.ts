@@ -1,6 +1,9 @@
-import { DEFAULT_KEYS, MODE_LANES, type Mode } from './judge';
+import { DEFAULT_KEYS, MODE_LANES, SLOT_LANE, type Mode } from './judge';
 
-/** Key bindings per mode, stored in localStorage. Each lane holds one or more KeyboardEvent.code values. */
+/**
+ * Key bindings per mode, stored in localStorage. Each key slot holds one or more KeyboardEvent.code values;
+ * SLOT_LANE maps slots to judged lanes (the drum mode has two slots per lane).
+ */
 
 const PREFIX = 'beatmapper.keys.';
 /** Keys that keep their own meaning and cannot be bound to a lane. */
@@ -10,7 +13,7 @@ const cache = new Map<Mode, string[][]>();
 function valid(mode: Mode, v: unknown): v is string[][] {
   return (
     Array.isArray(v) &&
-    v.length === MODE_LANES[mode] &&
+    v.length === SLOT_LANE[mode].length &&
     v.every((l) => Array.isArray(l) && l.length > 0 && l.every((c) => typeof c === 'string' && !RESERVED_CODES.has(c)))
   );
 }
@@ -57,8 +60,14 @@ export function resetBindings(mode: Mode): void {
   try { localStorage.removeItem(PREFIX + mode); } catch { /* storage unavailable */ }
 }
 
-export function laneOfCode(mode: Mode, code: string): number {
+export function slotOfCode(mode: Mode, code: string): number {
   return getBindings(mode).findIndex((l) => l.includes(code));
+}
+
+/** Judged lane a key plays in this mode, or -1. */
+export function laneOfCode(mode: Mode, code: string): number {
+  const s = slotOfCode(mode, code);
+  return s < 0 ? -1 : SLOT_LANE[mode][s];
 }
 
 const NAMED: Record<string, string> = {
@@ -78,6 +87,10 @@ export function codeLabel(code: string): string {
   return code;
 }
 
+/** Key labels per judged lane (slots of the same lane are joined). */
 export function laneLabels(mode: Mode): string[] {
-  return getBindings(mode).map((l) => l.map(codeLabel).join(' / '));
+  const b = getBindings(mode);
+  const out: string[][] = Array.from({ length: MODE_LANES[mode] }, () => []);
+  SLOT_LANE[mode].forEach((lane, s) => out[lane].push(...b[s].map(codeLabel)));
+  return out.map((l) => l.join(' / '));
 }

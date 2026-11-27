@@ -95,6 +95,18 @@ export class Mixer {
     });
   }
 
+  /** Held synth note: quick attack, steady sustain with vibrato. Becomes a long note in the chart. */
+  swell(t: number, midi: number, len: number, gain = 0.12): void {
+    const f = 440 * 2 ** ((midi - 69) / 12);
+    this.add(t, len, (_i, s) => {
+      const env = Math.min(1, s * 120) * (0.75 + 0.25 * Math.exp(-s * 8)) * Math.min(1, (len - s) / 0.05);
+      const ph = 2 * Math.PI * f * s + 0.02 * Math.sin(2 * Math.PI * 5 * s) * f / 5;
+      let v = 0;
+      for (let h = 1; h <= 5; h++) v += Math.sin(h * ph) / h;
+      return gain * env * v;
+    });
+  }
+
   noise(gain: number): void {
     // Pink-ish noise (one-pole filtered white).
     let y = 0;

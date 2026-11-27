@@ -1,9 +1,10 @@
 import { downmix, type AnalysisResult } from './analysis/index';
 import type { Difficulty } from './analysis/chart';
 import { CALIB_PRACTICE, calibrationTimes, clickTrack, SongPlayer } from './game/audio';
-import { Judge, MODE_LABEL, MODE_LANES, MODES, playNotes, type Mode } from './game/judge';
-import { codeLabel, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding } from './game/keys';
-import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
+import { isOneKey, Judge, MODE_LABEL, MODES, playNotes, SLOT_LANE, type HitEvent, type Mode } from './game/judge';
+import { HIT_STYLES, HitSounds, intensityCurve, playHit, type HitStyle, type Intensity } from './game/hitsound';
+import { codeLabel, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
+import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, setScrollSpeed, SPEED, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
 
@@ -30,11 +31,96 @@ const store = {
 
 let state: State = 'idle';
 let player: SongPlayer | null = null;
+
+// ---------- volume ----------
+const clampVol = (v: string) => Math.min(1, Math.max(0, Number(v))) || 0;
+let musicVol = clampVol(store.get('vol.music', '0.8'));
+let sfxVol = clampVol(store.get('vol.sfx', '0.7'));
+/** Every slider with class vol-music / vol-sfx (top bar, key panel, pause menu) stays in sync. */
+function syncVolumes(): void {
+  for (const el of document.querySelectorAll<HTMLInputElement>('input.vol-music')) el.value = String(musicVol);
+  for (const el of document.querySelectorAll<HTMLInputElement>('input.vol-sfx')) el.value = String(sfxVol);
+  player?.setVolumes(musicVol, sfxVol);
+}
+for (const el of document.querySelectorAll<HTMLInputElement>('input.vol-music, input.vol-sfx')) {
+  el.addEventListener('input', () => {
+    if (el.classList.contains('vol-music')) { musicVol = clampVol(el.value); store.set('vol.music', String(musicVol)); }
+    else { sfxVol = clampVol(el.value); store.set('vol.sfx', String(sfxVol)); }
+    syncVolumes();
+  });
+  el.addEventListener('change', () => el.blur()); // give keys back to the game
+}
+syncVolumes();
 let mode = store.get('mode', 'orbit3') as Mode;
+if ((mode as string) === 'line4') mode = 'drum2'; // the horizontal 4-key mode was replaced by the drum mode
 if (!MODES.includes(mode)) mode = 'orbit3';
 let difficulty = store.get('difficulty', 'normal') as Difficulty;
 let offsetMs = Number(store.get('offset', '0')) || 0;
-let hitSoundOn = store.get('hitsound', '1') === '1';
+let hitStyle = store.get('hitstyle', store.get('hitsound', '1') === '0' ? 'off' : 'music') as HitStyle;
+if (!(hitStyle in HIT_STYLES)) hitStyle = 'music';
+let sounds: HitSounds | null = null;
+/** Loudness of the current song over time, for the music-matched hit sound. */
+let intensity: Intensity | null = null;
+/** Keys held right now (codes), so a lane is released only when its last key goes up. */
+const downCodes = new Set<string>();
+/** Last big drum note hit, to notice the second hand. */
+let lastBig: { ev: HitEvent; slot: number } | null = null;
+
+function hit(lane: number, t: number, notes: SongInfo['notes'] | null, m: Mode): void {
+  if (hitStyle === 'off') return;
+  const p = getPlayer();
+  if (!sounds) sounds = new HitSounds(p.ctx);
+  playHit(p, sounds, hitStyle, m, lane, t, notes, notes ? intensity : null);
+}
+
+/** Judged lanes with at least one key down. */
+function lanesDown(m: Mode): Set<number> {
+  const out = new Set<number>();
+  for (const c of downCodes) { const l = laneOfCode(m, c); if (l >= 0) out.add(l); }
+  return out;
+}
+
+// ---------- scroll speed ----------
+// 0.1 steps from SPEED.min to SPEED.max; the -/+ buttons (top bar, pause menu) and the -/= keys change it.
+const clampSpeed = (v: number) => Math.min(SPEED.max, Math.max(SPEED.min, Math.round(v * 10) / 10));
+let speed = clampSpeed(Number(store.get('speed', '1')) || 1);
+const speedCtls = [...document.querySelectorAll<HTMLElement>('.speed-ctl')];
+const speedToast = $('speed-toast');
+let toastTimer = 0;
+function changeSpeed(delta: number, toast = false): void {
+  speed = clampSpeed(speed + delta);
+  store.set('speed', String(speed));
+  applySpeed();
+  if (toast) {
+    speedToast.textContent = `속도 ${speed.toFixed(1)}x`;
+    speedToast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => { speedToast.hidden = true; }, 900);
+  }
+}
+for (const ctl of speedCtls) {
+  for (const [cls, d] of [['sp-dn', -1], ['sp-up', 1]] as const) {
+    const b = ctl.querySelector<HTMLButtonElement>('.' + cls)!;
+    b.addEventListener('click', (e) => { b.blur(); changeSpeed(d * (e.shiftKey ? 0.5 : SPEED.step)); });
+  }
+}
+function applySpeed(): void {
+  setScrollSpeed(speed);
+  for (const ctl of speedCtls) {
+    ctl.querySelector('.sp-val')!.textContent = `${speed.toFixed(1)}x`;
+    ctl.querySelector<HTMLButtonElement>('.sp-dn')!.disabled = speed <= SPEED.min;
+    ctl.querySelector<HTMLButtonElement>('.sp-up')!.disabled = speed >= SPEED.max;
+  }
+}
+applySpeed();
+/** -/= (and keypad -/+) change the speed by 0.1, with Shift by 0.5, unless the key is bound to a lane. */
+function speedKey(e: KeyboardEvent, m: Mode): boolean {
+  const dir = e.code === 'Minus' || e.code === 'NumpadSubtract' ? -1 : e.code === 'Equal' || e.code === 'NumpadAdd' ? 1 : 0;
+  if (!dir || laneOfCode(m, e.code) >= 0) return false;
+  e.preventDefault();
+  changeSpeed(dir * (e.shiftKey ? 0.5 : SPEED.step), true);
+  return true;
+}
 
 // ---------- skins ----------
 const shapeSel = $('shape') as HTMLSelectElement;
@@ -87,7 +173,10 @@ const COUNTDOWN = 3;
 let calib: { clicks: number[]; taps: (number | null)[]; done: boolean; result: number | null } | null = null;
 
 function getPlayer(): SongPlayer {
-  if (!player) player = new SongPlayer();
+  if (!player) {
+    player = new SongPlayer();
+    player.setVolumes(musicVol, sfxVol);
+  }
   return player;
 }
 
@@ -147,6 +236,7 @@ async function loadFile(file: Blob, name: string): Promise<void> {
     const an = await analyzeInWorker(mono, buf.sampleRate);
     buffer = buf;
     analysis = an;
+    intensity = intensityCurve(an);
     info = { an, fileName: name, decodeMs, difficulty, mode, notes: [] };
     (window as unknown as { __bm: unknown }).__bm = debugHooks();
     startStage(0);
@@ -162,7 +252,9 @@ function startStage(fromTau: number): void {
   closeKeysPanel();
   info.mode = mode;
   info.difficulty = difficulty;
-  info.notes = playNotes(analysis.charts[difficulty], mode);
+  // the 1-key mode has its own rhythm-first chart (older analysis results may lack it)
+  const chart = isOneKey(mode) && analysis.oneKey ? analysis.oneKey[difficulty] : analysis.charts[difficulty];
+  info.notes = playNotes(chart, mode);
   judge = new Judge(info.notes);
   popups = [];
   started = false;
@@ -175,7 +267,7 @@ function pauseGame(): void {
   if (state !== 'stage' || pause) return;
   const nowPerf = performance.now();
   pause = { perf: nowPerf, tau: (nowPerf - stageStart) / 1000, now: lastNow, countFrom: null, waitClock: null };
-  if (player) void player.ctx.suspend();
+  if (player) { player.hold = true; void player.ctx.suspend(); }
   scene.releaseAll();
   pauseMenu.hidden = false;
   pauseCount.hidden = true;
@@ -195,7 +287,7 @@ function clearPause(): void {
   pause = null;
   pauseMenu.hidden = true;
   pauseCount.hidden = true;
-  if (player) void player.ctx.resume();
+  if (player) { player.hold = false; void player.ctx.resume(); }
 }
 
 /** Called every frame while paused. Returns true once play can continue. */
@@ -209,7 +301,7 @@ function tickPause(nowPerf: number): boolean {
     }
     pauseCount.hidden = true;
     pause.waitClock = nowPerf;
-    if (player) void player.ctx.resume();
+    if (player) { player.hold = false; void player.ctx.resume(); }
   }
   if (pause.waitClock !== null) {
     const ts = player?.ctx.getOutputTimestamp?.();
@@ -219,6 +311,10 @@ function tickPause(nowPerf: number): boolean {
     stageStart = nowPerf - pause.tau * 1000;
     pause = null;
     pauseBtn.hidden = false;
+    if (judge && info && started) {
+      // holds survive a pause only if their key is down again when play resumes
+      for (const ev of judge.breakUnheld(lanesDown(info.mode), lastNow)) popups.push(scene.makePopup(info, ev));
+    }
     return true;
   }
   return false;
@@ -314,25 +410,52 @@ const keysPanel = $('keys-panel');
 const keysRows = $('keys-rows');
 let listenLane = -1;
 
-const LANE_NAMES: Record<Mode, string[]> = {
+/** One name per key slot. */
+const SLOT_NAMES: Record<Mode, string[]> = {
   orbit3: ['왼쪽 (저음)', '위 (중음)', '오른쪽 (고음)'],
   orbit1: ['모든 노트'],
-  line4: ['1번 줄', '2번 줄', '3번 줄', '4번 줄'],
   line4v: ['1번 줄', '2번 줄', '3번 줄', '4번 줄'],
+  drum2: ['왼손 탁 (높은 음)', '왼손 둥 (낮은 음)', '오른손 둥 (낮은 음)', '오른손 탁 (높은 음)'],
+  path1: ['모든 노트'],
 };
+
+// key test: shows which slots are down right now, to check that the keyboard takes several keys at once
+const keysTest = $('keys-test');
+const testDown = new Set<string>();
+let testMax = 0;
+function renderKeysTest(): void {
+  const binds = getBindings(mode);
+  const colors = laneColors(mode);
+  keysTest.replaceChildren();
+  let n = 0;
+  binds.forEach((codes, slot) => {
+    const on = codes.some((c) => testDown.has(c));
+    if (on) n++;
+    const chip = document.createElement('span');
+    chip.className = 'test-chip' + (on ? ' on' : '');
+    chip.style.setProperty('--lane', colors[SLOT_LANE[mode][slot]]);
+    chip.textContent = codes.map(codeLabel).join('/');
+    keysTest.append(chip);
+  });
+  testMax = Math.max(testMax, n);
+  const info = document.createElement('div');
+  info.className = 'test-info';
+  info.textContent = `동시에 ${n}개 · 최대 ${testMax}개 (전부 ${binds.length}개)`;
+  keysTest.append(info);
+}
 
 function renderKeysPanel(): void {
   $('keys-title').textContent = `키 설정 · ${MODE_LABEL[mode]}`;
   const binds = getBindings(mode);
   const colors = laneColors(mode);
   keysRows.replaceChildren();
-  for (let l = 0; l < MODE_LANES[mode]; l++) {
+  for (let l = 0; l < SLOT_LANE[mode].length; l++) {
     const row = document.createElement('div');
     row.className = 'key-row';
     const name = document.createElement('span');
     name.className = 'key-name';
-    name.style.setProperty('--lane', colors[l]);
-    name.textContent = LANE_NAMES[mode][l];
+    name.style.setProperty('--lane', colors[SLOT_LANE[mode][l]]);
+    name.textContent = SLOT_NAMES[mode][l];
     const btn = document.createElement('button');
     btn.className = 'key-btn' + (listenLane === l ? ' listening' : '');
     btn.textContent = listenLane === l ? '누를 키를 누르세요…' : binds[l].map(codeLabel).join(' / ');
@@ -341,11 +464,20 @@ function renderKeysPanel(): void {
     keysRows.append(row);
   }
   $('keys-note').textContent = listenLane >= 0 ? 'Esc: 바꾸지 않고 취소' : '바꿀 줄을 누른 뒤 원하는 키를 누릅니다. 다른 줄과 겹치면 두 줄의 키가 서로 바뀝니다.';
+  renderKeysTest();
 }
 
 function handleKeysPanelKey(e: KeyboardEvent): void {
   if (listenLane < 0) {
-    if (e.code === 'Escape') closeKeysPanel();
+    if (e.code === 'Escape') { closeKeysPanel(); return; }
+    const slot = slotOfCode(mode, e.code);
+    if (slot < 0) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    testDown.add(e.code);
+    void getPlayer().resume();
+    hit(SLOT_LANE[mode][slot], 0, null, mode);
+    renderKeysTest();
     return;
   }
   e.preventDefault();
@@ -357,6 +489,8 @@ function handleKeysPanelKey(e: KeyboardEvent): void {
 function openKeysPanel(): void {
   if (state === 'stage' || state === 'calibrate' || state === 'decoding') return;
   listenLane = -1;
+  testDown.clear();
+  testMax = 0;
   keysPanel.hidden = false;
   renderKeysPanel();
 }
@@ -367,21 +501,24 @@ function closeKeysPanel(): void {
 }
 
 $('keys').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); if (keysPanel.hidden) openKeysPanel(); else closeKeysPanel(); });
-const hitSoundBox = $('hitsound') as HTMLInputElement;
-hitSoundBox.checked = hitSoundOn;
-hitSoundBox.addEventListener('change', () => {
-  hitSoundOn = hitSoundBox.checked;
-  store.set('hitsound', hitSoundOn ? '1' : '0');
-  hitSoundBox.blur();
+const hitStyleSel = $('hitstyle') as HTMLSelectElement;
+for (const [k, label] of Object.entries(HIT_STYLES)) hitStyleSel.add(new Option(label, k));
+hitStyleSel.value = hitStyle;
+hitStyleSel.addEventListener('change', () => {
+  hitStyle = hitStyleSel.value as HitStyle;
+  store.set('hitstyle', hitStyle);
+  hitStyleSel.blur();
 });
 $('keys-reset').addEventListener('click', () => { resetBindings(mode); listenLane = -1; renderKeysPanel(); });
 $('keys-close').addEventListener('click', closeKeysPanel);
 
 window.addEventListener('keydown', (e) => {
+  downCodes.add(e.code);
   if (!keysPanel.hidden) {
     handleKeysPanelKey(e);
     return;
   }
+  if (state !== 'calibrate' && speedKey(e, state === 'stage' && info ? info.mode : mode)) return;
   if (e.repeat) return;
   if (e.code === 'Escape') {
     if (state === 'stage') {
@@ -396,13 +533,22 @@ window.addEventListener('keydown', (e) => {
     const lane = laneOfCode(info.mode, e.code);
     if (lane < 0) return;
     e.preventDefault();
+    const t = started ? player.songTime(e.timeStamp) - offsetMs / 1000 : -LEAD_IN;
     // feedback works any time on the stage, also before the song starts
     scene.press(lane);
-    if (hitSoundOn) player.hitSound(lane);
+    hit(lane, t, info.notes, info.mode);
     if (!started) return;
-    const t = player.songTime(e.timeStamp) - offsetMs / 1000;
+    const slot = slotOfCode(info.mode, e.code);
     const ev = judge.press(lane, t);
-    if (ev) popups.push(scene.makePopup(info, ev));
+    if (ev) {
+      if (ev.kind !== 'roll') popups.push(scene.makePopup(info, ev));
+      lastBig = ev.note.big && !ev.kind ? { ev, slot } : null;
+    } else if (lastBig && lastBig.ev.note.lane === lane && lastBig.slot !== slot && t - lastBig.ev.at < 0.08) {
+      // the other hand on a big drum note
+      const p = scene.makePopup(info, lastBig.ev);
+      popups.push({ ...p, text: '양손!', sub: '', y: p.y - 26, born: t });
+      lastBig = null;
+    }
     return;
   }
   if (state === 'calibrate' && calib && player && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) {
@@ -418,10 +564,22 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (state === 'stage' && info) scene.release(laneOfCode(info.mode, e.code));
+  downCodes.delete(e.code);
+  if (!keysPanel.hidden && testDown.delete(e.code)) renderKeysTest();
+  if (state === 'stage' && info) {
+    const lane = laneOfCode(info.mode, e.code);
+    if (lane < 0 || lanesDown(info.mode).has(lane)) return; // another key of this lane is still down
+    scene.release(lane);
+    if (!pause && started && judge && player) {
+      const ev = judge.release(lane, player.songTime(e.timeStamp) - offsetMs / 1000);
+      if (ev) popups.push(scene.makePopup(info, ev));
+    }
+  }
   else if (state === 'calibrate' && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) scene.release(0);
 });
 window.addEventListener('blur', () => {
+  downCodes.clear();
+  testDown.clear();
   scene.releaseAll();
   if (state === 'stage' && started) pauseGame(); // switching windows mid-song pauses it
 });
@@ -462,7 +620,7 @@ function frame(): void {
       lastNow = now;
       for (const ev of judge.update(now)) popups.push(scene.makePopup(info, ev));
       if (popups.length > 40) popups = popups.slice(-40);
-      const lastNote = info.notes.length ? info.notes[info.notes.length - 1].t : 0;
+      const lastNote = info.notes.reduce((a, n) => Math.max(a, n.end), 0);
       if (now > Math.min(info.an.duration + 0.5, Math.max(lastNote + 1.5, info.an.duration * 0.98))) toResults();
     }
     scene.drawStage(info, tau, now, judge, popups, started ? p.analyser : null);
@@ -489,7 +647,7 @@ function debugHooks() {
     get state() { return state; },
     get started() { return started; },
     get stageStartPerf() { return stageStart; },
-    get notes() { return info?.notes.map((n) => ({ t: n.t, lane: n.lane })) ?? []; },
+    get notes() { return info?.notes.map((n) => ({ t: n.t, end: n.end, lane: n.lane, kind: n.kind, big: n.big, judged: n.judged, tail: n.tail, rollHits: n.rollHits })) ?? []; },
     get mode() { return info?.mode; },
     songTime: () => player?.songTime() ?? 0,
     perfAtSongTime: (t: number) => {

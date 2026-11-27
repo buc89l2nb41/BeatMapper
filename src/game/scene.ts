@@ -1,7 +1,7 @@
 import type { AnalysisResult } from '../analysis/index';
 import type { Difficulty } from '../analysis/chart';
 import { laneLabels } from './keys';
-import { GRADE_LABEL, isLineMode, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
+import { GRADE_LABEL, isDrum, isLineMode, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
 
 export const COLORS = {
   bg: '#06070d',
@@ -41,8 +41,11 @@ export function applyPalette(p: Palette): void {
 }
 
 export function laneColors(mode: Mode): string[] {
+  if (mode === 'drum2') return [LANE4[0], LANE4[2]];
   return isLineMode(mode) ? LANE4 : mode === 'orbit3' ? LANE3 : LANE1;
 }
+/** Roll color in the drum mode. */
+const rollColor = () => LANE4[1];
 
 export const DIFF_LABEL: Record<Difficulty, string> = { easy: '쉬움', normal: '보통', hard: '어려움' };
 
@@ -51,7 +54,16 @@ export const REVEAL = { wave: [0, 1.1], novelty: [0.9, 2.1], beats: [1.9, 2.9], 
 export const REVEAL_END = REVEAL.morph[1];
 /** Time between the end of the morph and song time 0 (count-in). */
 export const LEAD_IN = 2.0;
-export const APPROACH = { orbit3: 1.35, orbit1: 1.35, line4: 1.7, line4v: 1.5 } as Record<Mode, number>;
+/** Seconds a note is visible before it is hit, at speed 1. */
+export const BASE_APPROACH: Record<Mode, number> = { orbit3: 1.35, orbit1: 1.35, line4v: 1.5, drum2: 1.9, path1: 1 };
+/** Current approach times: BASE_APPROACH divided by the scroll speed. */
+export const APPROACH: Record<Mode, number> = { ...BASE_APPROACH };
+/** Scroll speed range, adjustable in 0.1 steps. */
+export const SPEED = { min: 0.5, max: 8, step: 0.1 };
+/** Higher speed = notes move faster and stand further apart (the timing does not change). */
+export function setScrollSpeed(speed: number): void {
+  for (const k of Object.keys(BASE_APPROACH) as Mode[]) APPROACH[k] = BASE_APPROACH[k] / speed;
+}
 
 export interface SongInfo {
   an: AnalysisResult;
@@ -159,18 +171,66 @@ export class Scene {
    * The horizontal mode draws the field as is. The vertical mode draws the same field rotated
    * by -90 degrees (see fieldXf), so field x runs up the screen and notes fall onto a hit line near the bottom.
    */
-  private lineGeom(mode: Mode = 'line4') {
+  private lineGeom(mode: Mode = 'drum2') {
+    if (mode === 'drum2') {
+      // one horizontal track, hit circle on the left
+      const hitX = this.w * 0.16;
+      const laneH = Math.min(this.h * 0.2, 150);
+      const c = this.h * 0.56;
+      return { hitX, top: c - laneH / 2, bottom: c + laneH / 2, laneH, pps: (this.w - hitX) / APPROACH.drum2 };
+    }
     if (mode === 'line4v') {
       const hitX = this.h * 0.17;
       const laneH = Math.min(this.w * 0.085, this.h * 0.12, 100);
       const c = this.h / 2;
       return { hitX, top: c - 2 * laneH, bottom: c + 2 * laneH, laneH, pps: (this.h - hitX) / APPROACH.line4v };
     }
-    const hitX = this.w * 0.16;
-    const top = this.h * 0.3;
-    const bottom = this.h * 0.8;
-    const laneH = (bottom - top) / 4;
-    return { hitX, top, bottom, laneH, pps: (this.w - hitX) / APPROACH.line4 };
+    throw new Error(`no line geometry for ${mode}`);
+  }
+
+  /** Field y of a lane's center (the drum mode has one track for both lanes). */
+  private laneY(mode: Mode, L: { top: number; laneH: number }, lane: number): number {
+    return isDrum(mode) ? L.top + L.laneH / 2 : L.top + (lane + 0.5) * L.laneH;
+  }
+
+  /** Track backgrounds and hit marks for the straight modes (alpha a). */
+  private drawTrack(mode: Mode, L: { hitX: number; top: number; laneH: number }, a: number): void {
+    const g = this.g;
+    const colors = laneColors(mode);
+    if (isDrum(mode)) {
+      g.globalAlpha = 0.6 * a;
+      g.fillStyle = 'rgba(255,255,255,0.05)';
+      g.fillRect(0, L.top, this.w, L.laneH);
+      g.globalAlpha = a;
+      g.strokeStyle = 'rgba(255,255,255,0.18)';
+      g.lineWidth = 1;
+      g.strokeRect(-1, L.top, this.w + 2, L.laneH);
+      // hit circle: outer ring in the high color, inner disc in the low color
+      const cy = L.top + L.laneH / 2;
+      const R = L.laneH * 0.36;
+      g.lineWidth = 4;
+      g.strokeStyle = colors[1];
+      g.beginPath();
+      g.arc(L.hitX, cy, R, 0, Math.PI * 2);
+      g.stroke();
+      g.fillStyle = colors[0];
+      g.globalAlpha = 0.35 * a;
+      g.beginPath();
+      g.arc(L.hitX, cy, R * 0.62, 0, Math.PI * 2);
+      g.fill();
+      g.globalAlpha = 1;
+      return;
+    }
+    for (let l = 0; l < 4; l++) {
+      const y = L.top + l * L.laneH;
+      g.globalAlpha = 0.6 * a;
+      g.fillStyle = l % 2 ? 'rgba(255,255,255,0.025)' : 'rgba(255,255,255,0.05)';
+      g.fillRect(0, y, this.w, L.laneH);
+      g.fillStyle = colors[l];
+      g.globalAlpha = a;
+      g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
+    }
+    g.globalAlpha = 1;
   }
 
   /**
@@ -198,6 +258,8 @@ export class Scene {
   /** Direction (radians) a note travels along in orbit modes. */
   private noteAngle(mode: Mode, n: PlayNote, now: number, bpm: number): number {
     if (mode === 'orbit3') return [Math.PI, -Math.PI / 2, 0][n.lane];
+    // 1-key: lands where the melody puts it, spiralling in (direction alternates by section)
+    if (n.ang !== undefined) return n.ang + (n.twist ?? 1) * (n.t - now) * 0.9;
     const beatPhase = (n.t * bpm) / 60;
     return -Math.PI / 2 + beatPhase * (Math.PI / 2) + (n.t - now) * 1.1;
   }
@@ -214,8 +276,10 @@ export class Scene {
   drawIdle(time: number, dragging: boolean, message: string, mode: Mode = 'orbit3'): void {
     this.clear();
     const g = this.g;
-    const { cx, cy, R } = this.orbitGeom();
-    const line = isLineMode(mode);
+    const { cx, R } = this.orbitGeom();
+    // the drum track sits where the text would be, so the text moves above it
+    const cy = isDrum(mode) || mode === 'path1' ? this.h * 0.3 : this.orbitGeom().cy;
+    const line = isLineMode(mode) || mode === 'path1';
     // a live preview of the selected mode, note shape and lane colors
     this.drawModePreview(time, mode);
     if (!line) {
@@ -267,23 +331,22 @@ export class Scene {
     const laneOf = (k: number) => (((k * 2654435761) >>> 0) % 97) % lanesN;
     const last = Math.floor(time / EVERY) + 1;
 
+    if (mode === 'path1') {
+      this.drawPathField(this.previewPath(), time % 120, 1);
+      return;
+    }
+
     if (isLineMode(mode)) {
       const L = this.lineGeom(mode);
       const A = APPROACH[mode];
       g.save();
       if (mode === 'line4v') g.transform(...this.fieldXf(1));
-      for (let l = 0; l < 4; l++) {
-        const y = L.top + l * L.laneH;
-        g.fillStyle = l % 2 ? 'rgba(255,255,255,0.025)' : 'rgba(255,255,255,0.05)';
-        g.fillRect(0, y, this.w, L.laneH);
-        g.fillStyle = colors[l];
-        g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
-      }
+      this.drawTrack(mode, L, 1);
       const r = Math.min(L.laneH * 0.27, 30);
       for (let k = last - Math.ceil(A / EVERY) - 2; k <= last + Math.ceil(A / EVERY); k++) {
         const dt = k * EVERY - time; // time until this note reaches the hit line
         const lane = laneOf(k);
-        const y = L.top + (lane + 0.5) * L.laneH;
+        const y = this.laneY(mode, L, lane);
         if (dt > A) continue;
         if (dt >= 0) {
           g.globalAlpha = Math.min(1, (1 - dt / A) * 4);
@@ -292,7 +355,13 @@ export class Scene {
           const q = -dt / 0.3;
           g.globalAlpha = 1 - q;
           g.fillStyle = colors[lane];
-          g.fillRect(L.hitX - 5, y - L.laneH / 2 + 3, 10 + q * 30, L.laneH - 6);
+          if (isDrum(mode)) {
+            g.strokeStyle = colors[lane];
+            g.lineWidth = 4;
+            g.beginPath();
+            g.arc(L.hitX, y, L.laneH * 0.36 * (1 + q * 0.5), 0, Math.PI * 2);
+            g.stroke();
+          } else g.fillRect(L.hitX - 5, y - L.laneH / 2 + 3, 10 + q * 30, L.laneH - 6);
         }
       }
       g.globalAlpha = 1;
@@ -421,7 +490,11 @@ export class Scene {
     const pB = prog(tau, REVEAL.beats);
     const pT = prog(tau, REVEAL.notes);
 
-    if (isLineMode(mode)) {
+    if (mode === 'path1') {
+      // the analysis strip is shown until halfway through the morph, then the path fades in
+      if (m < 0.5) this.drawOrbitField(info, 0, now, pW, pN, pB, pT);
+      else this.drawPathField(info, now, (m - 0.5) * 2, judge);
+    } else if (isLineMode(mode)) {
       const g = this.g;
       g.save();
       if (mode === 'line4v') g.transform(...this.fieldXf(m));
@@ -457,7 +530,7 @@ export class Scene {
       g.fillStyle = COLORS.text;
       g.textAlign = 'center';
       g.font = `700 ${Math.round(Math.min(this.w, this.h) * 0.09)}px ${SANS}`;
-      const y = mode === 'line4' ? this.h * 0.2 : mode === 'line4v' ? this.h * 0.4 : this.orbitGeom().cy + Math.min(this.w, this.h) * 0.03;
+      const y = mode === 'drum2' || mode === 'path1' ? this.h * 0.2 : mode === 'line4v' ? this.h * 0.4 : this.orbitGeom().cy + Math.min(this.w, this.h) * 0.03;
       g.fillText(String(n), this.w / 2, y);
       g.globalAlpha = 1;
     }
@@ -470,7 +543,10 @@ export class Scene {
     const bins = 72;
     g.globalAlpha = 0.5 * m;
     if (isLineMode(mode)) {
-      const { hitX, top } = this.lineGeom(mode);
+      const L0 = this.lineGeom(mode);
+      const top = L0.top;
+      // drum mode: start right of the hit circle, clear of the key labels above it
+      const hitX = isDrum(mode) ? L0.hitX + L0.laneH * 0.9 : L0.hitX;
       const bw = ((mode === 'line4v' ? this.h : this.w) - hitX) / bins;
       for (let i = 0; i < bins; i++) {
         const v = this.freq[Math.floor((i / bins) ** 1.6 * this.freq.length * 0.8)] / 255;
@@ -540,26 +616,34 @@ export class Scene {
     const tVis1 = Math.min(an.duration * pW, originT + (this.w - originX + 20) / pps);
 
     // lanes
+    const colors = laneColors(info.mode);
+    const drum = isDrum(info.mode);
     if (m > 0) {
-      for (let l = 0; l < 4; l++) {
-        const y = L.top + l * L.laneH;
-        g.globalAlpha = 0.6 * m;
-        g.fillStyle = l % 2 ? 'rgba(255,255,255,0.025)' : 'rgba(255,255,255,0.05)';
-        g.fillRect(0, y, this.w, L.laneH);
-        g.fillStyle = LANE4[l];
-        g.globalAlpha = m;
-        g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
+      this.drawTrack(info.mode, L, m);
+      for (let l = 0; l < colors.length; l++) {
         // key beam: the pressed lane lights up from the hit line toward incoming notes
         const k = this.glow(l) * m;
-        if (k > 0) {
-          const len = L.pps * APPROACH[info.mode] * 0.55;
-          const grd = g.createLinearGradient(L.hitX, 0, L.hitX + len, 0);
-          grd.addColorStop(0, LANE4[l]);
-          grd.addColorStop(1, 'rgba(0,0,0,0)');
-          g.fillStyle = grd;
-          g.globalAlpha = 0.38 * k;
-          g.fillRect(L.hitX - 12, y + 2, len + 12, L.laneH - 4);
-          g.globalAlpha = k;
+        if (k <= 0) continue;
+        const y = drum ? L.top : L.top + l * L.laneH;
+        const len = L.pps * APPROACH[info.mode] * 0.55;
+        const grd = g.createLinearGradient(L.hitX, 0, L.hitX + len, 0);
+        grd.addColorStop(0, colors[l]);
+        grd.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = grd;
+        g.globalAlpha = 0.38 * k;
+        g.fillRect(L.hitX - 12, y + 2, len + 12, L.laneH - 4);
+        g.globalAlpha = k;
+        if (drum) {
+          // low = filled disc, high = ring, like the hit circle
+          const cy = L.top + L.laneH / 2;
+          const R = L.laneH * 0.36;
+          g.fillStyle = '#ffffff';
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 6;
+          g.beginPath();
+          if (l === 0) { g.arc(L.hitX, cy, R * 0.62, 0, Math.PI * 2); g.fill(); }
+          else { g.arc(L.hitX, cy, R, 0, Math.PI * 2); g.stroke(); }
+        } else {
           g.fillStyle = '#ffffff';
           g.fillRect(L.hitX - 5, y + 3, 10, L.laneH - 6);
         }
@@ -633,17 +717,46 @@ export class Scene {
     // notes
     if (pT > 0) {
       const rowTop = s.cy - s.halfH * 1.5;
-      for (const n of info.notes) {
-        if (n.t > an.duration * pT && m === 0) break;
+      const baseR = lerp(3, Math.min(L.laneH * (drum ? 0.24 : 0.27), 30), m);
+      // later notes first, so the next note to hit is drawn on top
+      for (let i = info.notes.length - 1; i >= 0; i--) {
+        const n = info.notes[i];
+        if (n.t > an.duration * pT && m === 0) continue;
+        if (noteGone(n)) continue; // hit notes vanish at once
         const x = X(n.t);
-        if (x < -30 || x > this.w + 30) continue;
-        if (n.judged && n.judged !== 'miss') continue; // hit notes vanish at once
-        const yStrip = rowTop - n.lane * 9;
-        const yLane = L.top + (n.lane + 0.5) * L.laneH;
-        const y = lerp(yStrip, yLane, m);
-        const r = lerp(3, Math.min(L.laneH * 0.27, 30), m);
-        g.globalAlpha = n.judged === 'miss' ? 0.25 : 1;
-        this.noteGlyph(x, y, r, LANE4[n.lane], m, Math.PI, L.laneH);
+        const xe = X(n.end);
+        if (xe < -30 || x > this.w + 30) continue;
+        const y = lerp(rowTop - n.lane * 9, this.laneY(info.mode, L, n.lane), m);
+        const r = baseR * (n.big ? 1.45 : 1);
+        const color = n.kind === 'roll' ? rollColor() : colors[n.lane];
+        const dim = n.judged === 'miss' || n.tail === 'broken';
+        const held = n.tail === 'holding' || (n.kind === 'roll' && !n.judged && songNow >= n.t);
+        // while held the head stays on the hit line and the body shrinks into it
+        const hx = held ? Math.max(x, L.hitX) : x;
+        if (n.kind !== 'tap' && m > 0) {
+          const bh = drum ? r * 1.4 : L.laneH * 0.42;
+          g.fillStyle = color;
+          g.globalAlpha = (dim ? 0.18 : held ? 0.8 : 0.5) * m;
+          this.roundRect(hx, y - bh / 2, Math.max(bh, xe - hx), bh, bh / 2);
+          g.fill();
+          if (n.kind === 'roll' && held) {
+            g.globalAlpha = 1;
+            g.fillStyle = COLORS.text;
+            g.font = `700 20px ${MONO}`;
+            g.textAlign = 'center';
+            g.fillText(`연타 ${n.rollHits}`, L.hitX, L.top - 14);
+          }
+        }
+        g.globalAlpha = dim ? 0.25 : 1;
+        this.noteGlyph(hx, y, r, color, m, Math.PI, drum ? 0 : L.laneH);
+        if (n.big && m > 0) {
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 2;
+          g.globalAlpha = (dim ? 0.2 : 0.8) * m;
+          g.beginPath();
+          g.arc(hx, y, r * 1.28, 0, Math.PI * 2);
+          g.stroke();
+        }
       }
       g.globalAlpha = 1;
     }
@@ -658,6 +771,15 @@ export class Scene {
     g.fillStyle = COLORS.text;
     g.font = `600 16px ${MONO}`;
     g.textAlign = 'center';
+    if (isDrum(mode)) {
+      const colors = laneColors(mode);
+      g.fillStyle = colors[1];
+      g.fillText(`탁 (높은 음) ${labels[1]}`, L.hitX, L.top - 40);
+      g.fillStyle = colors[0];
+      g.fillText(`둥 (낮은 음) ${labels[0]}`, L.hitX, L.bottom + 28);
+      g.globalAlpha = 1;
+      return;
+    }
     for (let l = 0; l < 4; l++) {
       const [x, y] = this.fieldToScreen(mode, m, L.hitX - (mode === 'line4v' ? 40 : 36), L.top + (l + 0.5) * L.laneH);
       g.fillText(labels[l], x, y + 6);
@@ -961,10 +1083,56 @@ export class Scene {
       const rowTop = s.cy - s.halfH * 1.5;
       for (const n of info.notes) {
         if (m === 0 && n.t > dur * pT) break;
-        if (n.judged && n.judged !== 'miss') continue; // hit notes vanish at once
+        if (noteGone(n)) continue; // hit notes vanish at once
         const dt = n.t - songNow;
         if (m > 0 && dt > win * 1.05) continue;
-        if (dt < -0.25) continue;
+        const holding = n.tail === 'holding' || (n.kind === 'roll' && !n.judged && songNow >= n.t);
+        if (dt < -0.25 && !holding) continue;
+        if (n.kind !== 'tap' && m >= 1) {
+          // body along the note's path from the head (or the ring while held) to the tail
+          const t0 = holding ? Math.max(n.t, songNow) : n.t;
+          const t1 = Math.min(n.end, songNow + win);
+          const size = Math.min(this.w, this.h) * 0.017;
+          const color = n.kind === 'roll' ? rollColor() : colors[n.lane];
+          if (t1 > t0) {
+            g.strokeStyle = color;
+            g.lineWidth = size * (n.kind === 'roll' ? 1.8 : 1.3);
+            g.lineCap = 'round';
+            g.globalAlpha = n.tail === 'broken' || n.judged === 'miss' ? 0.18 : holding ? 0.85 : 0.5;
+            if (n.kind === 'roll') g.setLineDash([size * 0.6, size * 0.9]);
+            g.beginPath();
+            for (let k = 0; k <= 16; k++) {
+              const [px, py, out] = this.orbitPoint(info, n, t0 + ((t1 - t0) * k) / 16, songNow, win);
+              if (k) g.lineTo(px, py); else g.moveTo(px, py);
+              if (out) break; // the rest of the body has not entered the screen yet
+            }
+            g.stroke();
+            g.setLineDash([]);
+            g.lineCap = 'butt';
+            // release-judged hold: a ring marks the end, where the key must be let go
+            if (n.rel && n.end <= songNow + win) {
+              const [ex, ey] = this.orbitPoint(info, n, n.end, songNow, win);
+              g.globalAlpha = n.tail === 'broken' ? 0.25 : 1;
+              g.strokeStyle = '#ffffff';
+              g.lineWidth = 2.5;
+              g.beginPath();
+              g.arc(ex, ey, size * 1.15, 0, Math.PI * 2);
+              g.stroke();
+            }
+          }
+          if (holding) {
+            const [hx, hy] = this.orbitPoint(info, n, t0, songNow, win);
+            g.globalAlpha = 1;
+            this.noteGlyph(hx, hy, size, color, 1, 0);
+            if (n.kind === 'roll') {
+              g.fillStyle = COLORS.text;
+              g.font = `700 20px ${MONO}`;
+              g.textAlign = 'center';
+              g.fillText(`연타 ${n.rollHits}`, O.cx, O.cy - O.R * 1.25);
+            }
+            continue;
+          }
+        }
         const a = this.noteAngle(info.mode, n, songNow, an.bpm);
         const spawn = this.orbitSpawn(a);
         const r = O.R + (dt / win) * (spawn - O.R);
@@ -976,10 +1144,186 @@ export class Scene {
         const y = lerp(sy, oy, m);
         const size = lerp(3, Math.min(this.w, this.h) * 0.017 * (0.75 + 0.25 * Math.min(1, n.t > 0 ? 1 : 1)), m);
         g.globalAlpha = n.judged === 'miss' ? 0.25 : m > 0 ? Math.min(1, (1 - dt / win) * 3) : 1;
-        this.noteGlyph(x, y, size, colors[n.lane], m, a + Math.PI);
+        const noteColor = n.kind === 'roll' ? rollColor() : colors[n.lane];
+        this.noteGlyph(x, y, size, noteColor, m, a + Math.PI);
+        if (n.dbl && m >= 1) {
+          // quick double: a small second mark linked to the note
+          g.strokeStyle = noteColor;
+          g.lineWidth = 2;
+          g.beginPath();
+          g.arc(x, y, size * 1.6, 0, Math.PI * 2);
+          g.stroke();
+        }
       }
       g.globalAlpha = 1;
     }
+  }
+
+  // --- path mode (궤도 잇기) ---
+
+  private pathCache: { key: PlayNote[]; data: PathData } | null = null;
+  private preview: { notes: PlayNote[]; an: { bpm: number } } | null = null;
+
+  /**
+   * Path layout in tile units. Tile i is note i; the marker circles the previous tile at half a turn per
+   * beat (slower for gaps over 1.5 beats) and reaches tile i at its time, so the bend at each tile shows
+   * the rhythm: 1 beat goes straight on, half a beat turns 90 degrees, a quarter beat folds back sharply.
+   * The turning direction flips every section.
+   */
+  private pathOf(info: { notes: PlayNote[]; an: { bpm: number } }): PathData {
+    if (this.pathCache?.key === info.notes) return this.pathCache.data;
+    const notes = info.notes;
+    const beat = 60 / Math.max(40, info.an.bpm || 120);
+    const pts = [{ x: -1, y: 0 }, { x: 0, y: 0 }];
+    const segs: PathSeg[] = [];
+    let heading = 0;
+    let tPrev = (notes[0]?.t ?? 0) - beat;
+    for (const n of notes) {
+      const g = Math.max(0.05, (n.t - tPrev) / beat);
+      const dir = n.sec % 2 === 0 ? 1 : -1;
+      const phi = heading + Math.PI;
+      const sweep = dir * Math.PI * Math.min(g, 1.5);
+      const arrive = phi + sweep;
+      const last = pts[pts.length - 1];
+      pts.push({ x: last.x + Math.cos(arrive), y: last.y + Math.sin(arrive) });
+      segs.push({ t0: tPrev, t1: n.t, phi, sweep, dir });
+      heading = arrive;
+      tPrev = n.t;
+    }
+    const data = { pts, segs, beat };
+    this.pathCache = { key: notes, data };
+    return data;
+  }
+
+  /** Fixed practice pattern for the idle preview (120 BPM, varied gaps). */
+  private previewPath(): { notes: PlayNote[]; an: { bpm: number } } {
+    if (this.preview) return this.preview;
+    const gaps = [1, 1, 0.5, 0.5, 1, 1.5, 0.5, 1, 0.25, 0.75, 1, 1, 2, 0.5, 0.5, 0.5, 0.5, 1];
+    const notes: PlayNote[] = [];
+    let t = 1;
+    for (let i = 0; t < 130; i++) {
+      t += gaps[i % gaps.length] * 0.5;
+      notes.push({ t, end: t, lane: 0, kind: 'tap', band: 1, big: false, judged: null, errMs: 0, judgedAt: 0, tail: null, tailGrade: null, rel: false, dbl: false, rollHits: 0, sec: Math.floor(i / 16) });
+    }
+    this.preview = { notes, an: { bpm: 120 } };
+    return this.preview;
+  }
+
+  private drawPathField(info: { notes: PlayNote[]; an: { bpm: number } }, now: number, a: number, judge: Judge | null = null): void {
+    const g = this.g;
+    const P = this.pathOf(info);
+    if (!P.segs.length || a <= 0) return;
+    void judge;
+    // current segment: the last one that started
+    let k = 0;
+    let lo = 0;
+    let hi = P.segs.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (P.segs[mid].t0 <= now) { k = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    const seg = P.segs[k];
+    const prog = Math.min(1, (now - seg.t0) / Math.max(1e-3, seg.t1 - seg.t0));
+    // before the first tile the marker just keeps circling the start
+    const theta = now < seg.t0 ? seg.phi + seg.dir * Math.PI * ((now - seg.t0) / P.beat) : seg.phi + seg.sweep * prog;
+    const pivot = P.pts[k + 1];
+    const next = P.pts[k + 2];
+    const ease = prog * prog * (3 - 2 * prog);
+    const cam = { x: pivot.x + (next.x - pivot.x) * ease, y: pivot.y + (next.y - pivot.y) * ease };
+    // tile spacing follows the scroll speed setting
+    const D = Math.min(this.w, this.h) * 0.075 * Math.sqrt(Math.max(0.5, Math.min(4, BASE_APPROACH.path1 / APPROACH.path1)));
+    const cx = this.w / 2;
+    const cy = this.h * 0.58;
+    const S = (p: { x: number; y: number }): [number, number] => [cx + (p.x - cam.x) * D, cy + (p.y - cam.y) * D];
+    const inView = ([x, y]: [number, number]) => x > -60 && x < this.w + 60 && y > -60 && y < this.h + 60;
+    const first = Math.max(1, k - 3);
+    const lastIdx = Math.min(P.pts.length - 1, k + 26);
+    /** Tiles further ahead fade out so the path stays readable where it folds over itself. */
+    const fade = (i: number) => Math.max(0, 1 - (i - k - 2) / 24);
+
+    // path line
+    g.globalAlpha = 0.35 * a;
+    g.strokeStyle = COLORS.ring;
+    g.lineWidth = 2;
+    g.beginPath();
+    for (let i = first; i <= lastIdx; i++) {
+      const [x, y] = S(P.pts[i]);
+      if (i === first) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+
+    // tiles (drawn far to near so the next tile is on top)
+    const tileR = D * 0.17;
+    for (let i = lastIdx; i >= first; i--) {
+      const p = S(P.pts[i]);
+      if (!inView(p)) continue;
+      const n = i >= 2 ? info.notes[i - 2] : null;
+      const dirOut = i + 1 < P.pts.length ? Math.atan2(P.pts[i + 1].y - P.pts[i].y, P.pts[i + 1].x - P.pts[i].x) : 0;
+      const color = n ? LANE4[n.sec % 4] : COLORS.dim;
+      const isNext = i === k + 2;
+      const done = n?.judged && n.judged !== 'miss';
+      g.globalAlpha = a * (n?.judged === 'miss' ? 0.25 : done ? 0.3 : 1) * Math.min(1, fade(i));
+      g.save();
+      g.translate(p[0], p[1]);
+      g.rotate(dirOut);
+      g.fillStyle = done ? COLORS.dim : color;
+      if (isNext) { g.shadowColor = color; g.shadowBlur = 16; }
+      this.roundRect(-tileR, -tileR, tileR * 2, tileR * 2, tileR * 0.45);
+      g.fill();
+      g.shadowBlur = 0;
+      if (n?.dbl) {
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 2;
+        this.roundRect(-tileR * 1.35, -tileR * 1.35, tileR * 2.7, tileR * 2.7, tileR * 0.6);
+        g.stroke();
+      }
+      if (isNext) {
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 2.5;
+        this.roundRect(-tileR * 1.2, -tileR * 1.2, tileR * 2.4, tileR * 2.4, tileR * 0.5);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // orbit of the marker around the current tile, and a short trail behind it
+    const [px, py] = S(pivot);
+    g.globalAlpha = 0.18 * a;
+    g.strokeStyle = COLORS.ring;
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(px, py, D, 0, Math.PI * 2);
+    g.stroke();
+    const markColor = LANE1[0];
+    g.globalAlpha = 0.6 * a;
+    g.strokeStyle = markColor;
+    g.lineWidth = tileR * 0.7;
+    g.lineCap = 'round';
+    g.beginPath();
+    if (seg.dir > 0) g.arc(px, py, D, theta - 0.7, theta);
+    else g.arc(px, py, D, theta, theta + 0.7);
+    g.stroke();
+    g.lineCap = 'butt';
+    // pivot glow
+    g.globalAlpha = 0.5 * a;
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    g.arc(px, py, tileR * 0.45, 0, Math.PI * 2);
+    g.fill();
+    // the marker itself, in the chosen note skin
+    g.globalAlpha = a;
+    this.noteGlyph(px + Math.cos(theta) * D, py + Math.sin(theta) * D, tileR * 1.05, markColor, 1, theta + seg.dir * Math.PI / 2);
+    g.globalAlpha = 1;
+  }
+
+  /** Position of song time tt on the path of a note in `lane` (orbit modes, play layout). */
+  private orbitPoint(info: SongInfo, n: PlayNote, tt: number, now: number, win: number): [number, number, boolean] {
+    const O = this.orbitGeom();
+    const a = this.noteAngle(info.mode, { ...n, t: tt }, now, info.an.bpm);
+    const spawn = this.orbitSpawn(a);
+    const raw = O.R + ((tt - now) / win) * (spawn - O.R);
+    const r = Math.min(spawn, raw);
+    return [O.cx + Math.cos(a) * r, O.cy + Math.sin(a) * r, raw > spawn];
   }
 
   private beatPulse(beats: number[], now: number): number {
@@ -1002,7 +1346,7 @@ export class Scene {
     // combo + accuracy
     if (!showCombo) {
       // count-in digit is drawn in this spot
-    } else if (isLineMode(info.mode)) {
+    } else if (isLineMode(info.mode) || info.mode === 'path1') {
       g.textAlign = 'right';
       g.fillStyle = COLORS.text;
       g.font = `700 34px ${MONO}`;
@@ -1063,8 +1407,10 @@ export class Scene {
   }
 
   popupPos(info: SongInfo, ev: HitEvent): [number, number] {
+    if (info.mode === 'path1') return [this.w / 2, this.h * 0.3];
     if (isLineMode(info.mode)) {
       const L = this.lineGeom(info.mode);
+      if (isDrum(info.mode)) return [L.hitX + L.laneH * 0.6, L.top - 70];
       return this.fieldToScreen(info.mode, 1, L.hitX + 60, L.top + (ev.note.lane + 0.5) * L.laneH);
     }
     const O = this.orbitGeom();
@@ -1074,6 +1420,14 @@ export class Scene {
 
   makePopup(info: SongInfo, ev: HitEvent): Popup {
     const [x, y] = this.popupPos(info, ev);
+    if (ev.kind === 'tail') {
+      if (ev.note.rel) {
+        const sub = ev.grade === 'miss' ? (ev.errMs < 0 ? '일찍 뗌' : '늦게 뗌') : `떼기 ${ev.errMs >= 0 ? '+' : ''}${ev.errMs.toFixed(0)}ms`;
+        return { text: GRADE_LABEL[ev.grade], sub, color: COLORS.grade[ev.grade], x, y, born: ev.at };
+      }
+      return { text: ev.grade === 'miss' ? 'MISS' : 'HOLD', sub: ev.grade === 'miss' ? '일찍 뗌' : '', color: COLORS.grade[ev.grade], x, y, born: ev.at };
+    }
+    if (ev.kind === 'rollEnd') return { text: ev.grade === 'miss' ? 'MISS' : `연타 ${ev.note.rollHits}`, sub: '', color: COLORS.grade[ev.grade], x, y, born: ev.at };
     const sub = ev.grade === 'miss' ? '' : `${ev.errMs >= 0 ? '+' : ''}${ev.errMs.toFixed(0)}ms`;
     return { text: GRADE_LABEL[ev.grade], sub, color: COLORS.grade[ev.grade], x, y, born: ev.at };
   }
@@ -1189,7 +1543,7 @@ export class Scene {
     const laneW = Math.min(110, this.w * 0.12);
     const top = this.h * 0.24;
     const hitY = this.h * 0.64;
-    const A = APPROACH.line4v;
+    const A = BASE_APPROACH.line4v;
     const below = Math.min(90, this.h * 0.11); // missed notes keep falling this far past the line
     g.fillStyle = 'rgba(255,255,255,0.045)';
     g.fillRect(cx - laneW / 2, top, laneW, hitY - top + below);
@@ -1267,3 +1621,13 @@ export class Scene {
 }
 
 export { MODE_LANES };
+
+interface PathSeg { t0: number; t1: number; phi: number; sweep: number; dir: number }
+interface PathData { pts: { x: number; y: number }[]; segs: PathSeg[]; beat: number }
+
+/** Hit notes disappear; holds stay while held, rolls until they end. */
+function noteGone(n: PlayNote): boolean {
+  if (n.kind === 'hold') return n.tail === 'ok';
+  if (n.kind === 'roll') return n.judged !== null;
+  return n.judged !== null && n.judged !== 'miss';
+}

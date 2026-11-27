@@ -28,7 +28,7 @@ PORT = 4180
 KEYS = {
     "orbit3": ["ArrowLeft", "ArrowUp", "ArrowRight"],
     "orbit1": ["Space"],
-    "line4": ["d", "f", "j", "k"],
+    "drum2": ["f", "d"],
 }
 
 
@@ -170,12 +170,12 @@ def main():
             time.sleep(3.6)
             log.append({"event": "results_shown", "perf": clock.perf(time.perf_counter())})
 
-            page.select_option("#mode", "line4")
+            page.select_option("#mode", "drum2")
             time.sleep(0.6)
             page.click("#retry")
             page.mouse.move(5, 1075)
             log.append({"event": "retry", "perf": page.evaluate("__bm.stageStartPerf")})
-            play_until(page, clock, "line4", args.line_seconds, log)
+            play_until(page, clock, "drum2", args.line_seconds, log)
             time.sleep(3.6)
             log.append({"event": "end", "perf": clock.perf(time.perf_counter())})
 
