@@ -79,7 +79,8 @@ def play_until(page, clock, mode, stop_song_time, log):
         sent.append({"t": n["t"], "lane": n["lane"], "sent_perf": clock.perf(time.perf_counter())})
     precise_sleep_until(clock.py(start_perf + stop_song_time * 1000))
     stop_perf = clock.perf(time.perf_counter())
-    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")  # opens the pause menu
+    page.click("#pause-results")
     log.append({"event": "song_stop", "mode": mode, "perf": stop_perf, "keys_sent": len(sent)})
     summary = page.evaluate("__bm.summary()")
     log.append({"event": "summary", "mode": mode, "summary": {k: v for k, v in summary.items() if k != "errs"}})

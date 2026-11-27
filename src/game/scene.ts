@@ -18,6 +18,28 @@ const LANE4 = ['#ff5d78', '#ffb54d', '#4dd5ff', '#b48cff'];
 const LANE3 = ['#ff5d78', '#ffb54d', '#4dd5ff'];
 const LANE1 = ['#9ff0ff'];
 
+/** Note shapes. Each is drawn around (0,0) with the note moving toward +x after rotation. */
+export type NoteShape = 'orb' | 'bar' | 'diamond' | 'ring' | 'arrow' | 'star';
+export const NOTE_SHAPES: Record<NoteShape, string> = {
+  orb: '구슬', bar: '막대', diamond: '다이아', ring: '고리', arrow: '화살표', star: '별',
+};
+/** Lane color sets. The arrays above are updated in place so every drawing path follows the palette. */
+export type Palette = 'neon' | 'pastel' | 'mono' | 'sunset';
+export const PALETTES: Record<Palette, { label: string; c4: string[]; c3: string[]; c1: string }> = {
+  neon: { label: '네온', c4: ['#ff5d78', '#ffb54d', '#4dd5ff', '#b48cff'], c3: ['#ff5d78', '#ffb54d', '#4dd5ff'], c1: '#9ff0ff' },
+  pastel: { label: '파스텔', c4: ['#ffb3c1', '#ffe0a3', '#a8e6ff', '#d4c2ff'], c3: ['#ffb3c1', '#ffe0a3', '#a8e6ff'], c1: '#c9f7ff' },
+  mono: { label: '흑백', c4: ['#f2f4fa', '#b9c0d6', '#b9c0d6', '#f2f4fa'], c3: ['#f2f4fa', '#b9c0d6', '#f2f4fa'], c1: '#f2f4fa' },
+  sunset: { label: '노을', c4: ['#ff7a45', '#ff4d6d', '#c04dff', '#ffd166'], c3: ['#ff7a45', '#ff4d6d', '#ffd166'], c1: '#ffb37a' },
+};
+let currentPalette: Palette = 'neon';
+export function applyPalette(p: Palette): void {
+  const pal = PALETTES[p] ?? PALETTES.neon;
+  currentPalette = PALETTES[p] ? p : 'neon';
+  LANE4.splice(0, 4, ...pal.c4);
+  LANE3.splice(0, 3, ...pal.c3);
+  LANE1.splice(0, 1, pal.c1);
+}
+
 export function laneColors(mode: Mode): string[] {
   return isLineMode(mode) ? LANE4 : mode === 'orbit3' ? LANE3 : LANE1;
 }
@@ -62,6 +84,31 @@ export class Scene {
   w = 0;
   h = 0;
   private freq = new Uint8Array(256);
+  shape: NoteShape = 'orb';
+  /** Key press state per lane for the lane glow: held now, and when it was last released (s). */
+  private held = [false, false, false, false];
+  private releasedAt = [-1e9, -1e9, -1e9, -1e9];
+
+  press(lane: number): void {
+    if (lane >= 0 && lane < 4) this.held[lane] = true;
+  }
+
+  release(lane: number): void {
+    if (lane >= 0 && lane < 4 && this.held[lane]) {
+      this.held[lane] = false;
+      this.releasedAt[lane] = performance.now() / 1000;
+    }
+  }
+
+  releaseAll(): void {
+    for (let l = 0; l < 4; l++) this.release(l);
+  }
+
+  /** 1 while the lane's key is held, fading to 0 over 0.15 s after release. */
+  private glow(lane: number): number {
+    if (this.held[lane]) return 1;
+    return Math.max(0, 1 - (performance.now() / 1000 - this.releasedAt[lane]) / 0.15);
+  }
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -164,29 +211,38 @@ export class Scene {
 
   // ---------- idle / decoding ----------
 
-  drawIdle(time: number, dragging: boolean, message: string): void {
+  drawIdle(time: number, dragging: boolean, message: string, mode: Mode = 'orbit3'): void {
     this.clear();
     const g = this.g;
     const { cx, cy, R } = this.orbitGeom();
-    const pulse = 1 + 0.03 * Math.sin(time * 2.2);
-    g.save();
-    g.strokeStyle = dragging ? COLORS.novelty : 'rgba(223,230,255,0.55)';
-    g.lineWidth = dragging ? 4 : 2;
-    g.setLineDash([10, 12]);
-    g.lineDashOffset = -time * 30;
-    g.beginPath();
-    g.arc(cx, cy, R * pulse, 0, Math.PI * 2);
-    g.stroke();
-    g.restore();
-    for (let i = 0; i < 48; i++) {
-      const a = (i / 48) * Math.PI * 2 + time * 0.15;
-      const len = 6 + 10 * (0.5 + 0.5 * Math.sin(time * 3 + i * 0.7));
-      g.strokeStyle = 'rgba(143,162,216,0.35)';
-      g.lineWidth = 2;
+    const line = isLineMode(mode);
+    // a live preview of the selected mode, note shape and lane colors
+    this.drawModePreview(time, mode);
+    if (!line) {
+      const pulse = 1 + 0.03 * Math.sin(time * 2.2);
+      g.save();
+      g.strokeStyle = dragging ? COLORS.novelty : 'rgba(223,230,255,0.55)';
+      g.lineWidth = dragging ? 4 : 2;
+      g.setLineDash([10, 12]);
+      g.lineDashOffset = -time * 30;
       g.beginPath();
-      g.moveTo(cx + Math.cos(a) * (R * 1.12), cy + Math.sin(a) * (R * 1.12));
-      g.lineTo(cx + Math.cos(a) * (R * 1.12 + len), cy + Math.sin(a) * (R * 1.12 + len));
+      g.arc(cx, cy, R * pulse, 0, Math.PI * 2);
       g.stroke();
+      g.restore();
+    } else {
+      // text panel over the track
+      const pw = Math.min(this.w - 32, R * 2.5);
+      const ph = R * 0.62;
+      g.fillStyle = 'rgba(6,7,13,0.82)';
+      g.strokeStyle = dragging ? COLORS.novelty : 'rgba(223,230,255,0.35)';
+      g.lineWidth = dragging ? 3 : 1.5;
+      g.save();
+      if (!dragging) g.setLineDash([10, 12]);
+      g.lineDashOffset = -time * 30;
+      this.roundRect(cx - pw / 2, cy - ph * 0.5, pw, ph, 14);
+      g.fill();
+      g.stroke();
+      g.restore();
     }
     g.fillStyle = COLORS.text;
     g.textAlign = 'center';
@@ -195,6 +251,94 @@ export class Scene {
     g.fillStyle = COLORS.dim;
     g.font = `${Math.round(R * 0.075)}px ${SANS}`;
     g.fillText(message || 'WAV · MP3 · OGG · FLAC — 분석은 브라우저 안에서만 합니다', cx, cy + R * 0.16);
+    g.font = `${Math.round(R * 0.07)}px ${SANS}`;
+    g.fillText(`${MODE_LABEL[mode]} · 노트 ${NOTE_SHAPES[this.shape]} · 색 ${PALETTES[currentPalette].label}`, cx, cy + R * 0.28);
+  }
+
+  /**
+   * Idle-screen preview of the selected mode with the chosen note shape and lane colors.
+   * Notes follow a fixed pseudo-random pattern (one every 0.42 s) and pop where they would be hit.
+   */
+  private drawModePreview(time: number, mode: Mode): void {
+    const g = this.g;
+    const EVERY = 0.42;
+    const lanesN = MODE_LANES[mode];
+    const colors = laneColors(mode);
+    const laneOf = (k: number) => (((k * 2654435761) >>> 0) % 97) % lanesN;
+    const last = Math.floor(time / EVERY) + 1;
+
+    if (isLineMode(mode)) {
+      const L = this.lineGeom(mode);
+      const A = APPROACH[mode];
+      g.save();
+      if (mode === 'line4v') g.transform(...this.fieldXf(1));
+      for (let l = 0; l < 4; l++) {
+        const y = L.top + l * L.laneH;
+        g.fillStyle = l % 2 ? 'rgba(255,255,255,0.025)' : 'rgba(255,255,255,0.05)';
+        g.fillRect(0, y, this.w, L.laneH);
+        g.fillStyle = colors[l];
+        g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
+      }
+      const r = Math.min(L.laneH * 0.27, 30);
+      for (let k = last - Math.ceil(A / EVERY) - 2; k <= last + Math.ceil(A / EVERY); k++) {
+        const dt = k * EVERY - time; // time until this note reaches the hit line
+        const lane = laneOf(k);
+        const y = L.top + (lane + 0.5) * L.laneH;
+        if (dt > A) continue;
+        if (dt >= 0) {
+          g.globalAlpha = Math.min(1, (1 - dt / A) * 4);
+          this.noteGlyph(L.hitX + dt * L.pps, y, r, colors[lane], 1, Math.PI, L.laneH);
+        } else if (dt > -0.3) {
+          const q = -dt / 0.3;
+          g.globalAlpha = 1 - q;
+          g.fillStyle = colors[lane];
+          g.fillRect(L.hitX - 5, y - L.laneH / 2 + 3, 10 + q * 30, L.laneH - 6);
+        }
+      }
+      g.globalAlpha = 1;
+      g.restore();
+      this.drawLaneLabels(mode, 1);
+      return;
+    }
+
+    const { cx, cy, R } = this.orbitGeom();
+    const FLY = APPROACH[mode];
+    const r = Math.min(this.w, this.h) * 0.017;
+    if (mode === 'orbit3') {
+      for (let l = 0; l < 3; l++) {
+        const a = [Math.PI, -Math.PI / 2, 0][l];
+        g.strokeStyle = colors[l];
+        g.lineWidth = 7;
+        g.globalAlpha = 0.8;
+        g.beginPath();
+        g.arc(cx, cy, R, a - 0.22, a + 0.22);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+    }
+    for (let k = last - Math.ceil(FLY / EVERY) - 2; k <= last; k++) {
+      const age = time - (k * EVERY - FLY);
+      if (age < 0) continue;
+      const lane = laneOf(k);
+      const a = mode === 'orbit3' ? [Math.PI, -Math.PI / 2, 0][lane] : -Math.PI / 2 + k * 0.55;
+      const spawn = this.orbitSpawn(a);
+      const color = colors[lane];
+      if (age < FLY) {
+        const p = age / FLY;
+        const d = spawn + (R - spawn) * p;
+        g.globalAlpha = Math.min(1, p * 4);
+        this.noteGlyph(cx + Math.cos(a) * d, cy + Math.sin(a) * d, r, color, 1, a + Math.PI);
+      } else if (age < FLY + 0.3) {
+        const q = (age - FLY) / 0.3;
+        g.globalAlpha = 1 - q;
+        g.strokeStyle = color;
+        g.lineWidth = 3;
+        g.beginPath();
+        g.arc(cx + Math.cos(a) * R, cy + Math.sin(a) * R, r * (0.8 + q * 1.6), 0, Math.PI * 2);
+        g.stroke();
+      }
+    }
+    g.globalAlpha = 1;
   }
 
   drawDecoding(time: number, fileName: string, stage: string): void {
@@ -405,6 +549,20 @@ export class Scene {
         g.fillStyle = LANE4[l];
         g.globalAlpha = m;
         g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
+        // key beam: the pressed lane lights up from the hit line toward incoming notes
+        const k = this.glow(l) * m;
+        if (k > 0) {
+          const len = L.pps * APPROACH[info.mode] * 0.55;
+          const grd = g.createLinearGradient(L.hitX, 0, L.hitX + len, 0);
+          grd.addColorStop(0, LANE4[l]);
+          grd.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = grd;
+          g.globalAlpha = 0.38 * k;
+          g.fillRect(L.hitX - 12, y + 2, len + 12, L.laneH - 4);
+          g.globalAlpha = k;
+          g.fillStyle = '#ffffff';
+          g.fillRect(L.hitX - 5, y + 3, 10, L.laneH - 6);
+        }
       }
       g.globalAlpha = 1;
     }
@@ -485,7 +643,7 @@ export class Scene {
         const y = lerp(yStrip, yLane, m);
         const r = lerp(3, Math.min(L.laneH * 0.27, 30), m);
         g.globalAlpha = n.judged === 'miss' ? 0.25 : 1;
-        this.noteGlyph(x, y, r, LANE4[n.lane], m);
+        this.noteGlyph(x, y, r, LANE4[n.lane], m, Math.PI, L.laneH);
       }
       g.globalAlpha = 1;
     }
@@ -507,23 +665,121 @@ export class Scene {
     g.globalAlpha = 1;
   }
 
-  private noteGlyph(x: number, y: number, r: number, color: string, glow: number): void {
+  /**
+   * Draws one note in the current skin. `dir` is the direction the note travels (radians),
+   * `laneW` the lane width when the note sits in a straight lane (bars span it).
+   * Small notes (the analysis strip) are always plain dots.
+   */
+  private noteGlyph(x: number, y: number, r: number, color: string, glow: number, dir = 0, laneW = 0): void {
     const g = this.g;
     if (glow > 0.2) {
       g.shadowColor = color;
       g.shadowBlur = 14 * glow;
     }
     g.fillStyle = color;
-    g.beginPath();
-    g.arc(x, y, r, 0, Math.PI * 2);
-    g.fill();
-    g.shadowBlur = 0;
-    if (r > 6) {
-      g.fillStyle = 'rgba(255,255,255,0.85)';
+    if (r <= 6 || this.shape === 'orb') {
       g.beginPath();
-      g.arc(x, y, r * 0.38, 0, Math.PI * 2);
+      g.arc(x, y, r, 0, Math.PI * 2);
       g.fill();
+      g.shadowBlur = 0;
+      if (r > 6) {
+        g.fillStyle = 'rgba(255,255,255,0.85)';
+        g.beginPath();
+        g.arc(x, y, r * 0.38, 0, Math.PI * 2);
+        g.fill();
+      }
+      return;
     }
+    g.save();
+    g.translate(x, y);
+    g.rotate(dir);
+    const white = 'rgba(255,255,255,0.85)';
+    switch (this.shape) {
+      case 'bar': {
+        const len = laneW ? laneW * 0.84 : r * 3.2;
+        const th = r * 0.8;
+        this.roundRect(-th / 2, -len / 2, th, len, th * 0.35);
+        g.fill();
+        g.shadowBlur = 0;
+        g.fillStyle = white;
+        g.fillRect(-th * 0.12, -len / 2 + th * 0.4, th * 0.24, len - th * 0.8);
+        break;
+      }
+      case 'diamond': {
+        const R = r * 1.3;
+        this.poly([[R, 0], [0, R * 0.8], [-R, 0], [0, -R * 0.8]]);
+        g.fill();
+        g.shadowBlur = 0;
+        g.fillStyle = white;
+        this.poly([[R * 0.4, 0], [0, R * 0.32], [-R * 0.4, 0], [0, -R * 0.32]]);
+        g.fill();
+        break;
+      }
+      case 'ring': {
+        g.strokeStyle = color;
+        g.lineWidth = r * 0.36;
+        g.beginPath();
+        g.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+        g.stroke();
+        g.shadowBlur = 0;
+        g.strokeStyle = white;
+        g.lineWidth = Math.max(1, r * 0.08);
+        g.beginPath();
+        g.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+        g.stroke();
+        break;
+      }
+      case 'arrow': {
+        // chevron pointing along the direction of travel
+        const R = r * 1.25;
+        this.poly([[R, 0], [-R * 0.55, R * 0.95], [-R * 0.15, 0], [-R * 0.55, -R * 0.95]]);
+        g.fill();
+        g.shadowBlur = 0;
+        g.fillStyle = white;
+        this.poly([[R * 0.55, 0], [-R * 0.05, R * 0.3], [-R * 0.05, -R * 0.3]]);
+        g.fill();
+        break;
+      }
+      case 'star': {
+        const R = r * 1.35;
+        const pts: [number, number][] = [];
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const rr = i % 2 ? R * 0.45 : R;
+          pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+        }
+        g.rotate(-dir); // stars stay upright
+        this.poly(pts);
+        g.fill();
+        g.shadowBlur = 0;
+        g.fillStyle = white;
+        g.beginPath();
+        g.arc(0, 0, R * 0.2, 0, Math.PI * 2);
+        g.fill();
+        break;
+      }
+    }
+    g.restore();
+    g.shadowBlur = 0;
+  }
+
+  private poly(pts: [number, number][]): void {
+    const g = this.g;
+    g.beginPath();
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+    g.closePath();
+  }
+
+  private roundRect(x: number, y: number, w: number, h: number, rad: number): void {
+    const g = this.g;
+    g.beginPath();
+    g.moveTo(x + rad, y);
+    g.arcTo(x + w, y, x + w, y + h, rad);
+    g.arcTo(x + w, y + h, x, y + h, rad);
+    g.arcTo(x, y + h, x, y, rad);
+    g.arcTo(x, y, x + w, y, rad);
+    g.closePath();
   }
 
   // --- orbit modes ---
@@ -557,6 +813,36 @@ export class Scene {
       g.beginPath();
       g.arc(O.cx, O.cy, O.R * (1 + beatPulse * 0.015), 0, Math.PI * 2);
       g.stroke();
+      // key glow: a sector (3-key) or the whole ring (1-key) lights up while its key is held
+      const lanesN = info.mode === 'orbit3' ? 3 : 1;
+      for (let l = 0; l < lanesN; l++) {
+        const k = this.glow(l) * m;
+        if (k <= 0) continue;
+        const color = info.mode === 'orbit3' ? LANE3[l] : LANE1[0];
+        const a = [Math.PI, -Math.PI / 2, 0][l];
+        const grd = g.createRadialGradient(O.cx, O.cy, O.R * 0.98, O.cx, O.cy, O.R * 1.55);
+        grd.addColorStop(0, color);
+        grd.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = grd;
+        g.globalAlpha = 0.32 * k;
+        g.beginPath();
+        if (info.mode === 'orbit3') {
+          g.arc(O.cx, O.cy, O.R * 1.55, a - 0.3, a + 0.3);
+          g.arc(O.cx, O.cy, O.R * 0.98, a + 0.3, a - 0.3, true);
+        } else {
+          g.arc(O.cx, O.cy, O.R * 1.55, 0, Math.PI * 2);
+          g.arc(O.cx, O.cy, O.R * 0.98, 0, Math.PI * 2, true);
+        }
+        g.fill();
+        g.globalAlpha = k;
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 4;
+        g.beginPath();
+        if (info.mode === 'orbit3') g.arc(O.cx, O.cy, O.R, a - 0.24, a + 0.24);
+        else g.arc(O.cx, O.cy, O.R, 0, Math.PI * 2);
+        g.stroke();
+      }
+      g.globalAlpha = m;
       if (info.mode === 'orbit3') {
         for (let l = 0; l < 3; l++) {
           const a = [Math.PI, -Math.PI / 2, 0][l];
@@ -690,7 +976,7 @@ export class Scene {
         const y = lerp(sy, oy, m);
         const size = lerp(3, Math.min(this.w, this.h) * 0.017 * (0.75 + 0.25 * Math.min(1, n.t > 0 ? 1 : 1)), m);
         g.globalAlpha = n.judged === 'miss' ? 0.25 : m > 0 ? Math.min(1, (1 - dt / win) * 3) : 1;
-        this.noteGlyph(x, y, size, colors[n.lane], m);
+        this.noteGlyph(x, y, size, colors[n.lane], m, a + Math.PI);
       }
       g.globalAlpha = 1;
     }
@@ -895,47 +1181,88 @@ export class Scene {
 
   // ---------- calibration ----------
 
-  drawCalibration(now: number, clicks: number[], taps: number[], done: boolean, offsetMs: number | null): void {
+  drawCalibration(now: number, clicks: number[], taps: (number | null)[], done: boolean, offsetMs: number | null, practice: number): void {
     this.clear();
     const g = this.g;
-    const { cx, cy, R } = this.orbitGeom();
-    const pulse = this.beatPulse(clicks, now);
-    g.strokeStyle = COLORS.ring;
-    g.lineWidth = 3 + pulse * 6;
-    g.beginPath();
-    g.arc(cx, cy, R * 0.6 * (1 + pulse * 0.08), 0, Math.PI * 2);
-    g.stroke();
+    const cx = this.w / 2;
+    // one falling lane, same look as the vertical 4-key track
+    const laneW = Math.min(110, this.w * 0.12);
+    const top = this.h * 0.24;
+    const hitY = this.h * 0.64;
+    const A = APPROACH.line4v;
+    const below = Math.min(90, this.h * 0.11); // missed notes keep falling this far past the line
+    g.fillStyle = 'rgba(255,255,255,0.045)';
+    g.fillRect(cx - laneW / 2, top, laneW, hitY - top + below);
+    const fadeTop = g.createLinearGradient(0, top, 0, top + 60);
+    fadeTop.addColorStop(0, COLORS.bg);
+    fadeTop.addColorStop(1, 'rgba(6,7,13,0)');
+    const k = this.glow(0);
+    if (k > 0) {
+      const grd = g.createLinearGradient(0, hitY, 0, hitY - (hitY - top) * 0.55);
+      grd.addColorStop(0, LANE1[0]);
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd;
+      g.globalAlpha = 0.35 * k;
+      g.fillRect(cx - laneW / 2, top, laneW, hitY - top + 10);
+      g.globalAlpha = 1;
+    }
+    // the hit line reacts only to the player's own key presses, never to the clicks
+    g.fillStyle = k > 0 ? '#ffffff' : COLORS.ring;
+    g.globalAlpha = 0.55 + 0.45 * k;
+    g.fillRect(cx - laneW / 2 - 6 - k * 4, hitY - 2, laneW + 12 + k * 8, 4);
+    g.globalAlpha = 1;
+    const speed = (hitY - top) / A;
+    for (let i = 0; i < clicks.length; i++) {
+      if (taps[i] !== null) continue; // only a tap removes a note, as in play
+      const dt = clicks[i] - now;
+      if (dt > A) continue;
+      const y = hitY - dt * speed;
+      if (y > hitY + below) continue;
+      // past the tap window (150 ms) the note is missed: it dims and falls on past the line
+      g.globalAlpha = dt < -0.15 ? 0.3 * (1 - (y - hitY) / below) : 1;
+      this.noteGlyph(cx, y, laneW * 0.26, i < practice ? '#8189a6' : LANE1[0], 1, Math.PI / 2, laneW);
+    }
+    g.globalAlpha = 1;
+    g.fillStyle = fadeTop;
+    g.fillRect(cx - laneW / 2, top, laneW, 60);
+
     g.textAlign = 'center';
     g.fillStyle = COLORS.text;
     g.font = `600 22px ${SANS}`;
-    g.fillText(done ? '보정 완료' : '딸깍 소리에 맞춰 Space를 누르세요', cx, this.h * 0.16);
+    g.fillText(done ? '보정 완료' : '노트가 선에 닿고 딸깍 소리가 날 때 Space를 누르세요', cx, this.h * 0.12);
     g.fillStyle = COLORS.dim;
     g.font = `14px ${SANS}`;
-    g.fillText('소리와 키 입력 사이의 지연을 잽니다. 처음 4번은 연습으로 버립니다.', cx, this.h * 0.16 + 26);
+    g.fillText(`리듬이 일정하지 않으니 노트와 소리를 보고 들으며 누릅니다. 회색 노트 ${practice}개는 연습입니다. 지금 모드의 키도 됩니다.`, cx, this.h * 0.12 + 26);
+
     // errors axis
     const W = 150;
     const aw = Math.min(600, this.w * 0.7);
     const ax = cx - aw / 2;
-    const ay = cy + R * 0.95;
+    const ay = this.h * 0.78;
     const X = (ms: number) => ax + ((ms + W) / (2 * W)) * aw;
     g.fillStyle = 'rgba(255,255,255,0.08)';
     g.fillRect(ax, ay - 10, aw, 20);
     g.fillStyle = COLORS.text;
     g.fillRect(X(0) - 1, ay - 14, 2, 28);
     taps.forEach((e, i) => {
-      g.fillStyle = i < 4 ? COLORS.dim : COLORS.novelty;
+      if (e === null) return;
+      g.fillStyle = i < practice ? COLORS.dim : COLORS.novelty;
       g.fillRect(X(Math.max(-W, Math.min(W, e))) - 1.5, ay - 9, 3, 18);
     });
     g.font = `11px ${MONO}`;
     g.fillStyle = COLORS.dim;
     g.textAlign = 'left';
-    g.fillText(`-${W}ms`, ax, ay + 26);
+    g.fillText(`-${W}ms 빠름`, ax, ay + 26);
     g.textAlign = 'right';
-    g.fillText(`+${W}ms`, ax + aw, ay + 26);
+    g.fillText(`늦음 +${W}ms`, ax + aw, ay + 26);
     g.textAlign = 'center';
     g.fillStyle = COLORS.text;
     g.font = `600 18px ${MONO}`;
-    g.fillText(offsetMs === null ? `${Math.max(0, taps.length - 4)} / ${clicks.length - 4}` : `측정 오프셋 ${offsetMs >= 0 ? '+' : ''}${offsetMs.toFixed(0)}ms`, cx, ay + 56);
+    const counted = taps.slice(practice).filter((x) => x !== null).length;
+    g.fillText(
+      offsetMs === null ? (done ? '누른 횟수가 모자라 측정하지 못했습니다' : `${counted} / ${clicks.length - practice}`) : `측정 오프셋 ${offsetMs >= 0 ? '+' : ''}${offsetMs.toFixed(0)}ms`,
+      cx, ay + 56,
+    );
   }
 }
 

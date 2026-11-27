@@ -1,9 +1,9 @@
 import { downmix, type AnalysisResult } from './analysis/index';
 import type { Difficulty } from './analysis/chart';
-import { clickTrack, SongPlayer } from './game/audio';
+import { CALIB_PRACTICE, calibrationTimes, clickTrack, SongPlayer } from './game/audio';
 import { Judge, MODE_LABEL, MODE_LANES, MODES, playNotes, type Mode } from './game/judge';
 import { codeLabel, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding } from './game/keys';
-import { laneColors, LEAD_IN, REVEAL, REVEAL_END, Scene, type Popup, type SongInfo } from './game/scene';
+import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
 
@@ -34,6 +34,26 @@ let mode = store.get('mode', 'orbit3') as Mode;
 if (!MODES.includes(mode)) mode = 'orbit3';
 let difficulty = store.get('difficulty', 'normal') as Difficulty;
 let offsetMs = Number(store.get('offset', '0')) || 0;
+let hitSoundOn = store.get('hitsound', '1') === '1';
+
+// ---------- skins ----------
+const shapeSel = $('shape') as HTMLSelectElement;
+const paletteSel = $('palette') as HTMLSelectElement;
+for (const [k, label] of Object.entries(NOTE_SHAPES)) shapeSel.add(new Option(label, k));
+for (const [k, p] of Object.entries(PALETTES)) paletteSel.add(new Option(p.label, k));
+function applySkin(): void {
+  let shape = store.get('shape', 'orb') as NoteShape;
+  if (!(shape in NOTE_SHAPES)) shape = 'orb';
+  let palette = store.get('palette', 'neon') as Palette;
+  if (!(palette in PALETTES)) palette = 'neon';
+  scene.shape = shape;
+  applyPalette(palette);
+  shapeSel.value = shape;
+  paletteSel.value = palette;
+}
+applySkin();
+shapeSel.addEventListener('change', () => { store.set('shape', shapeSel.value); applySkin(); shapeSel.blur(); });
+paletteSel.addEventListener('change', () => { store.set('palette', paletteSel.value); applySkin(); paletteSel.blur(); if (!keysPanel.hidden) renderKeysPanel(); });
 modeSel.value = mode;
 diffSel.value = difficulty;
 
@@ -51,8 +71,20 @@ let started = false;
 let resultsStart = 0;
 let lastNow = -LEAD_IN;
 
+/**
+ * Pause during play. The AudioContext is suspended, so the song and its clock stop together.
+ * Resuming runs a 3-2-1 countdown first, then resumes the context and waits until the output
+ * timestamp is fresh again (a stale one would make song time jump ahead by the pause length).
+ */
+let pause: { perf: number; tau: number; now: number; countFrom: number | null; waitClock: number | null } | null = null;
+const pauseMenu = $('pause-menu');
+const pauseCount = $('pause-count');
+const pauseBtn = $('pause-btn');
+const COUNTDOWN = 3;
+
 // calibration
-let calib: { clicks: number[]; taps: number[]; done: boolean; result: number | null } | null = null;
+/** taps[i] = error (ms) of the first tap matched to click i, or null if not tapped yet. */
+let calib: { clicks: number[]; taps: (number | null)[]; done: boolean; result: number | null } | null = null;
 
 function getPlayer(): SongPlayer {
   if (!player) player = new SongPlayer();
@@ -70,7 +102,10 @@ function setHint(text: string): void {
 
 function setState(s: State): void {
   state = s;
+  scene.releaseAll();
   document.body.classList.toggle('playing', s === 'stage' || s === 'calibrate');
+  if (s !== 'stage') clearPause();
+  pauseBtn.hidden = s !== 'stage';
   actions.hidden = s !== 'results';
   calibActions.hidden = !(s === 'calibrate' && calib?.done);
   if (s === 'idle') setHint('끌어다 놓기 또는 오른쪽 위 "파일 열기" · "데모 곡"');
@@ -136,7 +171,61 @@ function startStage(fromTau: number): void {
   setState('stage');
 }
 
+function pauseGame(): void {
+  if (state !== 'stage' || pause) return;
+  const nowPerf = performance.now();
+  pause = { perf: nowPerf, tau: (nowPerf - stageStart) / 1000, now: lastNow, countFrom: null, waitClock: null };
+  if (player) void player.ctx.suspend();
+  scene.releaseAll();
+  pauseMenu.hidden = false;
+  pauseCount.hidden = true;
+  pauseBtn.hidden = true;
+}
+
+function resumeGame(): void {
+  if (!pause || pause.countFrom !== null || pause.waitClock !== null) return;
+  pause.countFrom = performance.now();
+  pauseMenu.hidden = true;
+  pauseCount.hidden = false;
+}
+
+/** Leaves the pause state; the AudioContext is resumed so later play and calibration work. */
+function clearPause(): void {
+  if (!pause) return;
+  pause = null;
+  pauseMenu.hidden = true;
+  pauseCount.hidden = true;
+  if (player) void player.ctx.resume();
+}
+
+/** Called every frame while paused. Returns true once play can continue. */
+function tickPause(nowPerf: number): boolean {
+  if (!pause) return true;
+  if (pause.countFrom !== null && pause.waitClock === null) {
+    const left = COUNTDOWN - (nowPerf - pause.countFrom) / 1000;
+    if (left > 0) {
+      pauseCount.textContent = String(Math.ceil(left));
+      return false;
+    }
+    pauseCount.hidden = true;
+    pause.waitClock = nowPerf;
+    if (player) void player.ctx.resume();
+  }
+  if (pause.waitClock !== null) {
+    const ts = player?.ctx.getOutputTimestamp?.();
+    const fresh = !player || !started || (player.ctx.state === 'running' && ts?.performanceTime !== undefined && ts.performanceTime > pause.waitClock);
+    if (!fresh && nowPerf - pause.waitClock < 400) return false;
+    // reveal/count-in animations run on performance time: shift them by the paused span
+    stageStart = nowPerf - pause.tau * 1000;
+    pause = null;
+    pauseBtn.hidden = false;
+    return true;
+  }
+  return false;
+}
+
 function toResults(): void {
+  clearPause();
   player?.stop();
   resultsStart = performance.now();
   setState('results');
@@ -200,9 +289,9 @@ function startCalibration(): void {
   const p = getPlayer();
   p.stop();
   void p.resume();
-  const { buffer: clicks, times } = clickTrack(p.ctx, 100, 20, 0.8);
-  calib = { clicks: times, taps: [], done: false, result: null };
-  p.play(clicks, 0.2);
+  const times = calibrationTimes(2.0); // first note falls for the whole approach time before its click
+  calib = { clicks: times, taps: times.map(() => null), done: false, result: null };
+  p.play(clickTrack(p.ctx, times), 0.2);
   setState('calibrate');
 }
 $('calib').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); startCalibration(); });
@@ -278,6 +367,13 @@ function closeKeysPanel(): void {
 }
 
 $('keys').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); if (keysPanel.hidden) openKeysPanel(); else closeKeysPanel(); });
+const hitSoundBox = $('hitsound') as HTMLInputElement;
+hitSoundBox.checked = hitSoundOn;
+hitSoundBox.addEventListener('change', () => {
+  hitSoundOn = hitSoundBox.checked;
+  store.set('hitsound', hitSoundOn ? '1' : '0');
+  hitSoundBox.blur();
+});
 $('keys-reset').addEventListener('click', () => { resetBindings(mode); listenLane = -1; renderKeysPanel(); });
 $('keys-close').addEventListener('click', closeKeysPanel);
 
@@ -288,29 +384,52 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.repeat) return;
   if (e.code === 'Escape') {
-    if (state === 'stage') { player?.stop(); toResults(); }
+    if (state === 'stage') {
+      if (!pause) pauseGame();
+      else resumeGame();
+    }
     else if (state === 'calibrate') { player?.stop(); calib = null; setState(judge ? 'results' : 'idle'); }
     return;
   }
+  if (state === 'stage' && pause) return;
   if (state === 'stage' && info && judge && player) {
     const lane = laneOfCode(info.mode, e.code);
     if (lane < 0) return;
     e.preventDefault();
+    // feedback works any time on the stage, also before the song starts
+    scene.press(lane);
+    if (hitSoundOn) player.hitSound(lane);
     if (!started) return;
     const t = player.songTime(e.timeStamp) - offsetMs / 1000;
     const ev = judge.press(lane, t);
     if (ev) popups.push(scene.makePopup(info, ev));
     return;
   }
-  if (state === 'calibrate' && calib && player && e.code === 'Space') {
+  if (state === 'calibrate' && calib && player && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) {
     e.preventDefault();
+    scene.press(0); // light only: a sound here would blur the click being measured
     if (calib.done) return;
     const t = player.songTime(e.timeStamp);
-    let best = calib.clicks[0];
-    for (const c of calib.clicks) if (Math.abs(c - t) < Math.abs(best - t)) best = c;
-    if (Math.abs(t - best) < 0.3) calib.taps.push((t - best) * 1000);
+    let best = 0;
+    calib.clicks.forEach((c, i) => { if (Math.abs(c - t) < Math.abs(calib!.clicks[best] - t)) best = i; });
+    // clicks are at least 300 ms apart, so a tap within 150 ms belongs to one click only
+    if (Math.abs(t - calib.clicks[best]) < 0.15 && calib.taps[best] === null) calib.taps[best] = (t - calib.clicks[best]) * 1000;
   }
 });
+
+window.addEventListener('keyup', (e) => {
+  if (state === 'stage' && info) scene.release(laneOfCode(info.mode, e.code));
+  else if (state === 'calibrate' && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) scene.release(0);
+});
+window.addEventListener('blur', () => {
+  scene.releaseAll();
+  if (state === 'stage' && started) pauseGame(); // switching windows mid-song pauses it
+});
+pauseBtn.addEventListener('click', () => { pauseBtn.blur(); pauseGame(); });
+$('pause-resume').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); resumeGame(); });
+$('pause-restart').addEventListener('click', () => { clearPause(); player?.stop(); startStage(REVEAL.morph[0]); });
+$('pause-results').addEventListener('click', () => toResults());
+$('pause-quit').addEventListener('click', () => { clearPause(); player?.stop(); idleMessage = ''; setState('idle'); });
 
 window.addEventListener('pointerdown', () => { void player?.resume(); });
 
@@ -319,9 +438,12 @@ window.addEventListener('pointerdown', () => { void player?.resume(); });
 function frame(): void {
   const nowPerf = performance.now();
   const time = nowPerf / 1000;
-  if (state === 'idle') scene.drawIdle(time, dragging, idleMessage);
+  if (state === 'idle') scene.drawIdle(time, dragging, idleMessage, mode);
   else if (state === 'decoding') scene.drawDecoding(time, decodeName, decodeStage);
-  else if (state === 'stage' && info && judge) {
+  else if (state === 'stage' && info && judge && pause && !tickPause(nowPerf)) {
+    // frozen frame under the pause menu / countdown
+    scene.drawStage(info, pause.tau, pause.now, judge, popups, null);
+  } else if (state === 'stage' && info && judge) {
     const tau = (nowPerf - stageStart) / 1000;
     const p = getPlayer();
     if (tau >= REVEAL_END && !started) {
@@ -351,11 +473,11 @@ function frame(): void {
     const last = calib.clicks[calib.clicks.length - 1];
     if (!calib.done && now > last + 0.5) {
       calib.done = true;
-      const use = calib.taps.slice(4).sort((a, b) => a - b);
+      const use = calib.taps.slice(CALIB_PRACTICE).filter((x): x is number => x !== null).sort((a, b) => a - b);
       calib.result = use.length >= 4 ? use[Math.floor(use.length / 2)] : null;
       calibActions.hidden = false;
     }
-    scene.drawCalibration(now, calib.clicks, calib.taps, calib.done, calib.result);
+    scene.drawCalibration(now, calib.clicks, calib.taps, calib.done, calib.result, CALIB_PRACTICE);
   }
   requestAnimationFrame(frame);
 }
