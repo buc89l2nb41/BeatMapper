@@ -4,29 +4,35 @@ import type { PlayNote } from './judge';
  * Path for the "궤도 잇기" mode.
  *
  * Two markers take turns: one rests on a tile (the pivot) while the other circles it. A press on the
- * beat moves the pivot onto the tile under the circling marker, and the markers swap. The circling
- * marker turns half a circle per beat, so the bend between tiles shows the rhythm:
- * 1 beat = straight on, 1/2 beat = 90 degrees, 1/4 = 45, 1/3 = 60, 2/3 = 120 (gaps snap to the nearest 16th or triplet).
+ * beat moves the pivot onto the tile under the circling marker, and the markers swap. At normal speed
+ * the circling marker turns half a circle per beat, so the bend between tiles shows the rhythm:
+ * 1 beat = straight on, 1/2 beat = 90 degrees, 1/4 = 45, 1/3 = 60, 2/3 = 120 (gaps snap to the nearest
+ * 16th or triplet).
  *
- * - Twirl: at any tile the circling direction may reverse. The builder uses this to steer the path so
- *   that no tile and no stretch of path overlaps an earlier one: it prefers open space and only keeps a
- *   choice if the next few tiles can still be placed.
- * - Speed: a section whose notes are mostly very close spins twice as fast, a sparse one half as fast,
- *   so angles stay readable. The first tile at a new speed carries a badge.
- * - Spin marks: notes too close to the previous one for a readable bend (and quick doubles) do not get
- *   a tile; they are hit while the marker keeps circling, shown as a mark on the orbit.
- * - Long rests that would bring the marker almost all the way round become a slow straight segment.
+ * - Speed marks: a tile with a rabbit makes the marker turn faster from there on, a turtle slower (from
+ *   half to four times normal speed). The builder picks a speed for each stretch of the song so that its
+ *   most common gap is drawn as a straight line: a run of 8ths after a rabbit is a straight line, not a
+ *   zigzag. Speed changes only where that clearly pays off, so the marks stay rare.
+ * - Reversals: a tile with a reversal mark makes the marker circle the other way from there on. They are
+ *   used only where the path would otherwise run into itself (the builder looks ahead, backs up and
+ *   prefers open space to need as few as possible).
+ * - Spin marks: quick doubles (and notes too close for a readable bend) do not get a tile; they are hit
+ *   while the marker keeps circling, shown as a mark on the orbit.
+ * - Long rests: each full extra turn of the marker is shown as a ring on the tile it circles, and the
+ *   bend shows the remainder. A rest that cannot be shown that way is drawn straight and the marker
+ *   turns more slowly to it.
+ * - Only tiles that can be on screen together must not overlap; the path may cross its own stretch
+ *   from long ago, which has already disappeared.
  */
 export interface PathTile {
   x: number;
   y: number;
   /** Index of the note that lands here (-1 for the start tile). */
   note: number;
-  twirl: boolean;
-  badge: string;
   sec: number;
-  /** Circling speed on the way to this tile (2 = twice as fast, 0.5 = half), and a slow rest segment. */
-  speed: number;
+  /** Full extra turns of the marker on the way to this tile (a long rest). */
+  loops: number;
+  /** A rest drawn straight; the marker turns more slowly to it. */
   slow: boolean;
 }
 
@@ -42,6 +48,10 @@ export interface PathStep {
   mid: boolean;
   tile: number;
   slow: boolean;
+  /** The circling direction reverses at this step's pivot (reversal mark there). */
+  reverse: boolean;
+  /** Speed change at this step's pivot: 2 = faster (rabbit), 0.5 = slower (turtle), 1 = none. */
+  speedMark: number;
 }
 
 export interface PathData {
@@ -49,12 +59,23 @@ export interface PathData {
   steps: PathStep[];
   /** Seconds per beat near the start (for circling before the first note). */
   beat: number;
-  /** Notes turned into spin marks because both ways were blocked. */
+  /** Turning speed before the first note (1 = half a turn per beat). */
+  speed0: number;
+  /** Notes turned into spin marks because no tile could be placed. */
   forced: number;
+  reversals: number;
+  speedChanges: number;
 }
 
-const MIN_DIST = 0.8; // tiles closer than this overlap
-const MID_SWEEP = 0.3 * Math.PI; // a bend sharper than this becomes a spin mark
+const MIN_DIST = 0.7; // tiles closer than this overlap (a 45-degree bend puts tiles 0.77 apart)
+/** Tiles that can be on screen at once (4 behind the marker + 60 ahead, with a margin). */
+export const VISIBLE_SPAN = 72;
+const MID_SWEEP = 0.2 * Math.PI; // a bend sharper than this (gaps under a 16th) becomes a spin mark
+const SPEEDS = [0.5, 1, 2, 3, 4];
+/** How much more open space a reversal must reach to be chosen when keeping the direction also works; tried from the top down. */
+const REVERSE_LADDER = [14, 10, 7, 5, 3, 1];
+/** A speed mark is worth it when it saves about this many awkward bends in the next 8 notes. */
+const SPEED_MARK_COST = 4;
 
 /** Beat position (fractional beat index) of a time, from the tracked beats. */
 function beatPosFn(beats: number[], bpm: number): (t: number) => number {
@@ -82,41 +103,89 @@ function segCross(ax: number, ay: number, bx: number, by: number, cx: number, cy
   return d1 * d2 < -1e-9 && d3 * d4 < -1e-9;
 }
 
+/** How awkward a gap of x half turns is: straight is best, folds that cannot be drawn are worst. */
+function bendCost(x: number): number {
+  const near = (v: number) => Math.abs(x - v) < 0.02;
+  if (near(1)) return 0;
+  if (near(0.5) || near(1.5)) return 1; // right angles: also the ones that need reversals in runs
+  if (near(2 / 3) || near(4 / 3)) return 1.2;
+  if (x < 0.24) return 6; // too sharp: would need a spin mark
+  if (x > 1.6) {
+    const k = Math.round((x - 1) / 2);
+    const rem = x - 2 * k;
+    return rem >= 0.5 && rem <= 1.55 ? 2 : 5; // whole turns plus a bend, or a misleading straight
+  }
+  return 1.5; // 45/135 and 60 degrees
+}
+
+/** Speed (x normal) for every note: the stretch's common gap straight, changing only for a clear gain. */
+function speedPlan(gap: number[]): number[] {
+  const windowCost = (i: number, sp: number) => {
+    let c = 0;
+    for (let k = i; k < Math.min(gap.length, i + 8); k++) c += bendCost(gap[k] * sp);
+    return c;
+  };
+  const out: number[] = [];
+  let v = gap.length ? SPEEDS.reduce((a, b) => (windowCost(1, b) < windowCost(1, a) ? b : a), 1) : 1;
+  for (let i = 0; i < gap.length; i++) {
+    let best = v;
+    let bestC = windowCost(i, v);
+    for (const sp of SPEEDS) {
+      if (sp === v) continue;
+      const c = windowCost(i, sp) + SPEED_MARK_COST;
+      if (c < bestC) { best = sp; bestC = c; }
+    }
+    v = best;
+    out.push(v);
+  }
+  return out;
+}
+
 export function buildPath(notes: PlayNote[], beats: number[], bpm: number): PathData {
+  let best: PathData | null = null;
+  for (const cost of REVERSE_LADDER) {
+    const d = buildOnce(notes, beats, bpm, cost);
+    if (!best || d.forced < best.forced) best = d;
+    if (d.forced === 0) break;
+  }
+  return best!;
+}
+
+function buildOnce(notes: PlayNote[], beats: number[], bpm: number, reverseCost: number): PathData {
   const beatPos = beatPosFn(beats, bpm);
   const beat = beats.length >= 2 ? beats[1] - beats[0] : 60 / Math.max(40, bpm || 120);
-
-  // gaps in beats
   const n = notes.length;
+
+  // gaps in beats, snapped to the nearest 16th or triplet
   const gap: number[] = [];
   for (let i = 0; i < n; i++) {
     const prev = i ? beatPos(notes[i - 1].t) : beatPos(notes[0].t) - 1;
-    // nearest 16th or triplet: bends are then multiples of 45 or 60 degrees
     const raw = beatPos(notes[i].t) - prev;
     const q4 = Math.max(0.25, Math.round(raw * 4) / 4);
     const q3 = Math.max(1 / 3, Math.round(raw * 3) / 3);
     gap.push(Math.abs(q3 - raw) + 0.02 < Math.abs(q4 - raw) ? q3 : q4);
   }
-  // speed per section from the median gap
-  const speedOf = new Map<number, number>();
-  const bySec = new Map<number, number[]>();
-  notes.forEach((nt, i) => { const a = bySec.get(nt.sec) ?? []; a.push(gap[i]); bySec.set(nt.sec, a); });
-  for (const [sec, g] of bySec) {
-    const s = [...g].sort((a, b) => a - b);
-    const med = s[Math.floor(s.length / 2)];
-    speedOf.set(sec, med <= 0.3 ? 2 : med >= 1.4 ? 0.5 : 1);
-  }
-  // planned sweep and kind for every note (before steering)
+  const speed = speedPlan(gap);
+  const speed0 = speed[0] ?? 1;
+
   const plan = notes.map((nt, i) => {
-    let sweep = Math.PI * gap[i] * (speedOf.get(nt.sec) ?? 1);
+    // the first step is a made-up lead-in: one beat at the opening speed, drawn straight
+    const g = i === 0 ? 1 : gap[i] * speed[i]; // in half turns
+    let sweep = Math.PI * g;
     let slow = false;
-    if (sweep > 1.6 * Math.PI) { sweep = Math.PI; slow = true; }
+    let loops = 0;
+    if (g > 1.6) {
+      const k = Math.round((sweep - Math.PI) / (2 * Math.PI));
+      const rem = sweep - 2 * Math.PI * k;
+      if (rem >= 0.5 * Math.PI && rem <= 1.55 * Math.PI) loops = k;
+      else { sweep = Math.PI; slow = true; } // drawn straight; the marker turns slower to it
+    }
     const mid = i > 0 && (nt.dbl || sweep < MID_SWEEP);
-    return { sweep, slow, mid };
+    const speedMark = i > 0 && speed[i] !== speed[i - 1] ? speed[i] / speed[i - 1] : 1;
+    return { sweep, slow, mid, loops, speedMark };
   });
 
-  // steering search: per tile note, keep the direction or twirl; backtrack on overlap
-  const tiles: PathTile[] = [{ x: 0, y: 0, note: -1, twirl: false, badge: '', sec: notes[0]?.sec ?? 0, speed: 1, slow: false }];
+  const tiles: PathTile[] = [{ x: 0, y: 0, note: -1, sec: notes[0]?.sec ?? 0, loops: 0, slow: false }];
   // spatial hash of tiles (cells of 1x1 tile units)
   const grid = new Map<number, number[]>();
   const cell = (gx: number, gy: number) => gx * 100003 + gy;
@@ -131,7 +200,6 @@ export function buildPath(notes: PlayNote[], beats: number[], bpm: number): Path
     if (a) { const k = a.lastIndexOf(i); if (k >= 0) a.splice(k, 1); }
   };
   addTile(0);
-  /** Calls fn for every tile within the cells around (x, y); stops when fn returns true. */
   const anyNear = (x: number, y: number, r: number, fn: (j: number) => boolean): boolean => {
     for (let gx = Math.floor(x - r); gx <= Math.floor(x + r); gx++)
       for (let gy = Math.floor(y - r); gy <= Math.floor(y + r); gy++) {
@@ -145,40 +213,48 @@ export function buildPath(notes: PlayNote[], beats: number[], bpm: number): Path
     anyNear(x, y, r, () => { c++; return false; });
     return c;
   };
-  /** Would a new tile at (x, y), reached from tile `from`, overlap the path? */
+  /** Would a new tile at (x, y), reached from tile `from`, overlap the part of the path on screen with it? */
   const blocked = (x: number, y: number, from: number): boolean => {
-    if (anyNear(x, y, 1, (j) => j !== from && Math.hypot(tiles[j].x - x, tiles[j].y - y) < MIN_DIST)) return true;
+    const oldest = tiles.length - VISIBLE_SPAN;
+    if (anyNear(x, y, 1, (j) => j >= oldest && j !== from && Math.hypot(tiles[j].x - x, tiles[j].y - y) < MIN_DIST)) return true;
     const f = tiles[from];
     return anyNear((x + f.x) / 2, (y + f.y) / 2, 1.5, (j) => {
-      if (j === 0 || j === from || j - 1 === from) return false;
-      const a = tiles[j - 1];
-      const b = tiles[j];
-      return segCross(f.x, f.y, x, y, a.x, a.y, b.x, b.y);
+      if (j - 1 < oldest || j === 0 || j === from || j - 1 === from) return false;
+      return segCross(f.x, f.y, x, y, tiles[j - 1].x, tiles[j - 1].y, tiles[j].x, tiles[j].y);
     });
+  };
+  /** Open space: fewer tiles nearby, away from the recent stretch and outward from the whole path. */
+  const openness = (x: number, y: number): number => {
+    const from = Math.max(0, tiles.length - 60);
+    let cx = 0;
+    let cy = 0;
+    for (let j = from; j < tiles.length; j++) { cx += tiles[j].x; cy += tiles[j].y; }
+    const c = tiles.length - from;
+    let gx = 0;
+    let gy = 0;
+    for (const t of tiles) { gx += t.x; gy += t.y; }
+    return 0.6 * Math.hypot(x - cx / c, y - cy / c) + 0.8 * Math.hypot(x - gx / tiles.length, y - gy / tiles.length) - countNear(x, y, 3);
   };
 
   interface State { dir: number; m: number; pivot: number }
-  const LOOK = 6; // tile notes checked ahead before a choice is kept
+  const LOOK = 6;
   let work = 0;
-
-  /** Landing spot of tile note i from state s when circling with direction d. */
   const land = (s: State, i: number, d: number) => {
     const mm = s.m + d * plan[i].sweep;
     const piv = tiles[s.pivot];
     return { mm, x: piv.x + Math.cos(mm), y: piv.y + Math.sin(mm) };
   };
-  /** Advance over spin marks starting at note i (they only turn the marker). */
   const skipMids = (s: State, i: number): [State, number] => {
     let m = s.m;
     while (i < n && plan[i].mid) { m += s.dir * plan[i].sweep; i++; }
     return [{ ...s, m }, i];
   };
-  const place = (x: number, y: number) => { tiles.push({ x, y, note: -1, twirl: false, badge: '', sec: 0, speed: 1, slow: false }); addTile(tiles.length - 1); };
+  const place = (x: number, y: number) => { tiles.push({ x, y, note: -1, sec: 0, loops: 0, slow: false }); addTile(tiles.length - 1); };
   const unplace = () => { removeTile(tiles.length - 1); tiles.pop(); };
   /** Is there a way to place the next `depth` tile notes from note i without overlap? */
   const canContinue = (s0: State, i0: number, depth: number): boolean => {
     const [s, i] = skipMids(s0, i0);
-    if (depth === 0 || i >= n || work > 3000) return true; // per-check work cap
+    if (depth === 0 || i >= n || work > 3000) return true;
     for (const d of [s.dir, -s.dir]) {
       work++;
       const o = land(s, i, d);
@@ -190,53 +266,32 @@ export function buildPath(notes: PlayNote[], beats: number[], bpm: number): Path
     }
     return false;
   };
-  /** Open space: fewer tiles nearby and further from the recent path's centre is better. */
-  const openness = (x: number, y: number): number => {
-    const from = Math.max(0, tiles.length - 60);
-    let cx = 0;
-    let cy = 0;
-    for (let j = from; j < tiles.length; j++) { cx += tiles[j].x; cy += tiles[j].y; }
-    const c = tiles.length - from;
-    let gx = 0;
-    let gy = 0;
-    for (const t of tiles) { gx += t.x; gy += t.y; }
-    // away from the recent stretch, and outward from the whole path so it never boxes itself in
-    return 0.6 * Math.hypot(x - cx / c, y - cy / c) + 0.8 * Math.hypot(x - gx / tiles.length, y - gy / tiles.length) - countNear(x, y, 3);
-  };
 
   const steps: PathStep[] = [];
   let state: State = { dir: 1, m: Math.PI, pivot: 0 };
-  let prevSpeed = speedOf.get(notes[0]?.sec ?? 0) ?? 1;
   let forced = 0;
   const midPlanned = plan.map((p) => p.mid);
   /** Each tile choice, so a dead end can go back and take the other way at an earlier tile. */
-  interface Choice { i: number; state: State; prevSpeed: number; tiles: number; steps: number; other: { d: number; mm: number; x: number; y: number } | null }
+  interface Choice { i: number; state: State; tiles: number; steps: number; other: { d: number; mm: number; x: number; y: number } | null }
   const choices: Choice[] = [];
-  /** Backtrack budget per dead end and overall. */
   let backBudget = n;
 
   const putTile = (i: number, o: { d: number; mm: number; x: number; y: number }, t0: number) => {
-    const sec = notes[i].sec;
-    const speed = speedOf.get(sec) ?? 1;
-    const badge = speed !== prevSpeed ? (speed === 2 ? '빠르게 ×2' : speed === 0.5 ? '느리게 ×½' : '보통 ×1') : '';
-    tiles.push({ x: o.x, y: o.y, note: i, twirl: o.d !== state.dir, badge, sec, speed, slow: plan[i].slow });
+    tiles.push({ x: o.x, y: o.y, note: i, sec: notes[i].sec, loops: plan[i].loops, slow: plan[i].slow });
     addTile(tiles.length - 1);
-    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: o.d * plan[i].sweep, mid: false, tile: tiles.length - 1, slow: plan[i].slow });
-    prevSpeed = speed;
+    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: o.d * plan[i].sweep, mid: false, tile: tiles.length - 1, slow: plan[i].slow, reverse: o.d !== state.dir, speedMark: plan[i].speedMark });
     // markers swap: the circling one now rests on the new tile, the other sits on the old pivot
     state = { dir: o.d, m: o.mm + Math.PI, pivot: tiles.length - 1 };
   };
   const putMid = (i: number, t0: number) => {
-    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: state.dir * plan[i].sweep, mid: true, tile: -1, slow: plan[i].slow });
+    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: state.dir * plan[i].sweep, mid: true, tile: -1, slow: plan[i].slow, reverse: false, speedMark: plan[i].speedMark });
     state = { ...state, m: state.m + state.dir * plan[i].sweep };
   };
-  /** Undo everything from choice c on (tiles, steps, spin marks made at dead ends). */
   const undoTo = (c: Choice) => {
     while (tiles.length > c.tiles) { removeTile(tiles.length - 1); tiles.pop(); }
     steps.length = c.steps;
     for (let k = c.i; k < n; k++) plan[k].mid = midPlanned[k];
     state = c.state;
-    prevSpeed = c.prevSpeed;
   };
 
   for (let i = 0; i < n; i++) {
@@ -246,8 +301,8 @@ export function buildPath(notes: PlayNote[], beats: number[], bpm: number): Path
     const opts = [state.dir, -state.dir].map((d) => {
       const o = land(state, i, d);
       const free = !blocked(o.x, o.y, state.pivot);
-      // keeping the direction is preferred unless twirling reaches clearly more open space
-      const score = openness(o.x, o.y) - (d === state.dir ? 0 : 1.2);
+      // keeping the direction is strongly preferred: a reversal only to avoid running into the path
+      const score = openness(o.x, o.y) - (d === state.dir ? 0 : reverseCost);
       return { d, ...o, free, score };
     }).sort((a, b) => b.score - a.score);
     const passes = (o: typeof opts[number], depth: number) => {
@@ -258,11 +313,10 @@ export function buildPath(notes: PlayNote[], beats: number[], bpm: number): Path
       return ok;
     };
     work = 0;
-    // keep a choice only if the next 6 tiles can follow it
     let pick = opts.find((o) => passes(o, LOOK));
     if (!pick) {
       // dead end ahead: go back through earlier choices and take the other way there
-      const snap = { tiles: tiles.slice(), steps: steps.slice(), mids: plan.map((q) => q.mid), state, prevSpeed, choices: choices.slice() };
+      const snap = { tiles: tiles.slice(), steps: steps.slice(), mids: plan.map((q) => q.mid), state, choices: choices.slice() };
       let resumed = false;
       for (let b = choices.length - 1; b >= Math.max(0, choices.length - 40) && backBudget > 0; b--) {
         const c = choices[b];
@@ -293,21 +347,24 @@ export function buildPath(notes: PlayNote[], beats: number[], bpm: number): Path
       steps.push(...snap.steps);
       snap.mids.forEach((v, k) => { plan[k].mid = v; });
       state = snap.state;
-      prevSpeed = snap.prevSpeed;
       choices.length = 0;
       choices.push(...snap.choices);
       pick = opts.find((o) => o.free);
     }
     if (!pick) {
-      // both ways blocked even after backtracking: this note becomes a spin mark (counted)
+      // both ways blocked even after backing up: this note becomes a spin mark (counted)
       forced++;
       plan[i].mid = true;
       putMid(i, t0);
       continue;
     }
     const other = opts.find((o) => o !== pick && o.free) ?? null;
-    choices.push({ i, state, prevSpeed, tiles: tiles.length, steps: steps.length, other: other && { d: other.d, mm: other.mm, x: other.x, y: other.y } });
+    choices.push({ i, state, tiles: tiles.length, steps: steps.length, other: other && { d: other.d, mm: other.mm, x: other.x, y: other.y } });
     putTile(i, pick, t0);
   }
-  return { tiles, steps, beat, forced };
+  return {
+    tiles, steps, beat, speed0, forced,
+    reversals: steps.filter((s) => s.reverse).length,
+    speedChanges: steps.filter((s) => s.speedMark !== 1).length,
+  };
 }

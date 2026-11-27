@@ -1209,7 +1209,7 @@ export class Scene {
     const st = P.steps[k];
     const prog = Math.min(1, (now - st.t0) / Math.max(1e-3, st.t1 - st.t0));
     // before the first note the marker keeps circling the start tile at half a turn per beat
-    const theta = now < st.t0 ? st.m0 + Math.sign(st.sweep || 1) * Math.PI * ((now - st.t0) / P.beat) : st.m0 + st.sweep * prog;
+    const theta = now < st.t0 ? st.m0 + Math.sign(st.sweep || 1) * Math.PI * P.speed0 * ((now - st.t0) / P.beat) : st.m0 + st.sweep * prog;
     const pivot = P.tiles[st.pivot];
     // camera: glides from the pivot toward the next tile
     const nextTile = P.tiles[Math.min(P.tiles.length - 1, st.pivot + 1)];
@@ -1229,9 +1229,9 @@ export class Scene {
 
     // tiles: each is a thick bent piece from the midpoint with the previous tile, through its centre, to
     // the midpoint with the next, so neighbours join and the corner shape shows the timing (no lines).
-    // Colour shows the speed: warm = faster, cool = slower, light = normal.
+    // One speed everywhere, so the shape alone shows the rhythm. Colour only marks the song's sections.
     const tileW = D * 0.36;
-    const speedColor = (t: { speed: number; slow: boolean }) => (t.slow || t.speed < 1 ? LANE4[2] : t.speed > 1 ? LANE4[0] : '#dfe6ff');
+    const tileColor = (t: { sec: number }) => LANE4[t.sec % 4];
     const mid = (u: { x: number; y: number }, v: { x: number; y: number }) => ({ x: (u.x + v.x) / 2, y: (u.y + v.y) / 2 });
     const toward = (u: { x: number; y: number }, v: { x: number; y: number }, d: number) => {
       const l = Math.hypot(v.x - u.x, v.y - u.y) || 1;
@@ -1242,15 +1242,16 @@ export class Scene {
     g.lineCap = 'butt';
     for (let i = last; i >= first; i--) {
       const tile = P.tiles[i];
-      const c = S(tile);
+      const pos = tile;
+      const c = S(pos);
       if (!inView(c)) continue;
       const prev = P.tiles[i - 1];
       const next = P.tiles[i + 1];
       // ends: halfway to the neighbours (or half a tile straight on at the start and end), with a thin gap
-      let A = prev ? mid(prev, tile) : { x: tile.x - (next ? next.x - tile.x : 1) / 2, y: tile.y - (next ? next.y - tile.y : 0) / 2 };
-      let B = next ? mid(tile, next) : { x: tile.x + (tile.x - (prev?.x ?? tile.x - 1)) / 2, y: tile.y + (tile.y - (prev?.y ?? tile.y)) / 2 };
-      A = toward(A, tile, 0.05);
-      B = toward(B, tile, 0.05);
+      let A = prev ? mid(prev, pos) : { x: pos.x - (next ? next.x - pos.x : 1) / 2, y: pos.y - (next ? next.y - pos.y : 0) / 2 };
+      let B = next ? mid(pos, next) : { x: pos.x + (pos.x - (prev?.x ?? pos.x - 1)) / 2, y: pos.y + (pos.y - (prev?.y ?? pos.y)) / 2 };
+      A = toward(A, pos, 0.05);
+      B = toward(B, pos, 0.05);
       const n = tile.note >= 0 ? src.notes[tile.note] : null;
       const isNext = i === st.pivot + 1 && !st.mid;
       const done = n && noteDone(tile.note) && n.judged !== 'miss';
@@ -1264,45 +1265,96 @@ export class Scene {
       g.lineWidth = tileW + (isNext ? 6 : 3);
       shape();
       g.stroke();
-      g.strokeStyle = done ? COLORS.dim : speedColor(tile);
+      g.strokeStyle = done ? COLORS.dim : tileColor(tile);
       g.lineWidth = tileW;
-      if (isNext) { g.shadowColor = speedColor(tile); g.shadowBlur = 14; }
+      if (isNext) { g.shadowColor = tileColor(tile); g.shadowBlur = 14; }
       shape();
       g.stroke();
       g.shadowBlur = 0;
-      // twirl: a small arrow arc on the tile, pointing the new way round
-      if (tile.twirl) {
-        const d = P.steps.find((s2) => s2.pivot === i)?.sweep ?? 1;
-        g.strokeStyle = 'rgba(6,7,13,0.85)';
-        g.fillStyle = 'rgba(6,7,13,0.85)';
+      // long rest: one ring per extra full turn the marker makes around this tile before moving on
+      for (let r = 0; r < (next?.loops ?? 0); r++) {
+        g.strokeStyle = tileColor(next!);
         g.lineWidth = 2;
-        const r = tileW * 0.28;
         g.beginPath();
-        g.arc(c[0], c[1], r, d > 0 ? -2.2 : 2.2, 0, d < 0);
+        g.arc(c[0], c[1], tileW * (0.75 + 0.22 * r), 0, Math.PI * 2);
         g.stroke();
-        g.beginPath();
-        g.moveTo(c[0] + r + 3, c[1]);
-        g.lineTo(c[0] + r - 3, c[1]);
-        g.lineTo(c[0] + r, c[1] + (d > 0 ? 5 : -5));
-        g.fill();
-      }
-      if (tile.badge || tile.slow) {
-        // speed change label: readable well before the marker gets there
-        const text = tile.badge || '쉼 (느리게)';
-        g.font = `700 12px ${SANS}`;
-        const tw = g.measureText(text).width + 12;
-        g.globalAlpha = Math.max(al, 0.5 * a);
-        g.fillStyle = speedColor(tile);
-        this.roundRect(c[0] - tw / 2, c[1] - tileW - 22, tw, 18, 9);
-        g.fill();
-        g.fillStyle = '#06070d';
-        g.textAlign = 'center';
-        g.fillText(text, c[0], c[1] - tileW - 9);
       }
     }
     g.lineJoin = 'round';
     g.globalAlpha = 1;
     const tileR = tileW * 0.5;
+
+    // change marks, on the tile where the change starts: reversal arrow, rabbit (faster), turtle (slower)
+    for (let j = Math.max(0, k - 4); j < P.steps.length; j++) {
+      const s = P.steps[j];
+      if (s.pivot > last) break;
+      if (s.pivot < first || (!s.reverse && s.speedMark === 1)) continue;
+      const [ix, iy] = S(P.tiles[s.pivot]);
+      if (!inView([ix, iy])) continue;
+      const both = s.reverse && s.speedMark !== 1;
+      const r = tileW * (both ? 0.3 : 0.38);
+      g.globalAlpha = a * fade(s.pivot) * (s.pivot < st.pivot ? 0.35 : 1);
+      g.strokeStyle = 'rgba(6,7,13,0.9)';
+      g.fillStyle = 'rgba(6,7,13,0.9)';
+      if (s.reverse) this.reverseIcon(both ? ix - r * 1.1 : ix, iy, r, Math.sign(s.sweep) || 1);
+      if (s.speedMark > 1) this.rabbitIcon(both ? ix + r * 1.1 : ix, iy, r);
+      else if (s.speedMark < 1) this.turtleIcon(both ? ix + r * 1.1 : ix, iy, r);
+    }
+    g.globalAlpha = 1;
+
+    // hit effects: a burst on the tile (or spin mark) just played, in the judgement's colour
+    for (let j = Math.max(0, k - 8); j <= Math.min(P.steps.length - 1, k + 1); j++) {
+      const nt = src.notes[j];
+      if (!nt?.judged) continue;
+      const age = now - nt.judgedAt;
+      if (age < 0 || age > 0.45) continue;
+      const s = P.steps[j];
+      const at = s.mid
+        ? { x: P.tiles[s.pivot].x + Math.cos(s.m0 + s.sweep), y: P.tiles[s.pivot].y + Math.sin(s.m0 + s.sweep) }
+        : P.tiles[s.tile];
+      const [hx, hy] = S(at);
+      const q = age / 0.45;
+      const col = COLORS.grade[nt.judged];
+      g.save();
+      if (nt.judged === 'miss') {
+        g.globalAlpha = a * (1 - q) * 0.8;
+        g.strokeStyle = col;
+        g.lineWidth = 3;
+        g.beginPath();
+        g.arc(hx, hy, tileW * (0.5 + 0.4 * q), 0, Math.PI * 2);
+        g.stroke();
+      } else {
+        // quick flash on the tile
+        if (age < 0.12) {
+          g.globalAlpha = a * (1 - age / 0.12) * 0.9;
+          g.fillStyle = '#ffffff';
+          g.beginPath();
+          g.arc(hx, hy, tileW * 0.55, 0, Math.PI * 2);
+          g.fill();
+        }
+        // expanding ring
+        g.globalAlpha = a * (1 - q);
+        g.strokeStyle = col;
+        g.lineWidth = 3 * (1 - q) + 1;
+        g.beginPath();
+        g.arc(hx, hy, tileW * (0.5 + 1.3 * q), 0, Math.PI * 2);
+        g.stroke();
+        // sparks
+        g.lineWidth = 2;
+        g.lineCap = 'round';
+        const sparks = nt.judged === 'perfect' ? 10 : 6;
+        for (let p = 0; p < sparks; p++) {
+          const ang = (p / sparks) * Math.PI * 2 + j * 0.7;
+          const r0 = tileW * (0.6 + 1.1 * q);
+          const r1 = r0 + tileW * 0.35 * (1 - q);
+          g.beginPath();
+          g.moveTo(hx + Math.cos(ang) * r0, hy + Math.sin(ang) * r0);
+          g.lineTo(hx + Math.cos(ang) * r1, hy + Math.sin(ang) * r1);
+          g.stroke();
+        }
+      }
+      g.restore();
+    }
 
     // spin marks on the orbit of their tile: hit when the marker passes them
     for (let j = Math.max(0, k - 2); j < Math.min(P.steps.length, k + 24); j++) {
@@ -1351,13 +1403,57 @@ export class Scene {
     g.globalAlpha = a;
     this.noteGlyph(px, py, tileR * 0.8, COLORS.ring, 0.6, 0);
     this.noteGlyph(px + Math.cos(theta) * D, py + Math.sin(theta) * D, tileR * 1.05, markColor, 1, theta + dirSign * Math.PI / 2);
-    if (st.slow && now >= st.t0) {
-      g.fillStyle = COLORS.dim;
-      g.font = `600 12px ${SANS}`;
-      g.textAlign = 'center';
-      g.fillText('천천히', px, py + D + 18);
-    }
     g.globalAlpha = 1;
+  }
+
+  /** Circular arrow: from this tile on the marker circles the way the arrow points (dir +1 = clockwise on screen). */
+  private reverseIcon(x: number, y: number, r: number, dir: number): void {
+    const g = this.g;
+    const a0 = -Math.PI / 2;
+    const a1 = a0 + dir * Math.PI * 1.45;
+    g.lineWidth = Math.max(2, r * 0.22);
+    g.lineCap = 'round';
+    g.beginPath();
+    g.arc(x, y, r * 0.75, a0, a1, dir < 0);
+    g.stroke();
+    // arrow head at the end, along the direction of travel
+    const hx = x + Math.cos(a1) * r * 0.75;
+    const hy = y + Math.sin(a1) * r * 0.75;
+    const tang = a1 + dir * Math.PI / 2;
+    g.beginPath();
+    g.moveTo(hx + Math.cos(tang) * r * 0.42, hy + Math.sin(tang) * r * 0.42);
+    g.lineTo(hx + Math.cos(tang + 2.4) * r * 0.32, hy + Math.sin(tang + 2.4) * r * 0.32);
+    g.lineTo(hx + Math.cos(tang - 2.4) * r * 0.32, hy + Math.sin(tang - 2.4) * r * 0.32);
+    g.closePath();
+    g.fill();
+    g.lineCap = 'butt';
+  }
+
+  /** Rabbit (turning faster from this tile on): round head with two tall ears. */
+  private rabbitIcon(x: number, y: number, r: number): void {
+    const g = this.g;
+    g.beginPath();
+    g.arc(x, y + r * 0.35, r * 0.45, 0, Math.PI * 2);
+    g.fill();
+    for (const side of [-1, 1]) {
+      g.beginPath();
+      g.ellipse(x + side * r * 0.22, y - r * 0.4, r * 0.14, r * 0.5, side * 0.18, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  /** Turtle (turning slower from this tile on): domed shell, head and feet. */
+  private turtleIcon(x: number, y: number, r: number): void {
+    const g = this.g;
+    g.beginPath();
+    g.ellipse(x - r * 0.1, y + r * 0.1, r * 0.62, r * 0.48, 0, Math.PI, 0);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.arc(x + r * 0.68, y, r * 0.2, 0, Math.PI * 2);
+    g.fill();
+    g.fillRect(x - r * 0.55, y + r * 0.1, r * 0.22, r * 0.28);
+    g.fillRect(x + r * 0.15, y + r * 0.1, r * 0.22, r * 0.28);
   }
 
   /** Position of song time tt on the path of a note in `lane` (orbit modes, play layout). */
