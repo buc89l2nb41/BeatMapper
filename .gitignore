@@ -1,0 +1,7 @@
+node_modules/
+dist/
+recordings/
+*.log
+recordings_run.log
+docs/verify/wav/
+.claude/

@@ -1,0 +1,45 @@
+:root {
+  --bg: #06070d;
+  --panel: rgba(18, 22, 38, 0.82);
+  --line: rgba(143, 162, 216, 0.25);
+  --text: #e8ecf8;
+  --dim: #8189a6;
+  --accent: #6ff0c4;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+}
+canvas#stage { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+#bar {
+  position: fixed; top: 0; left: 0; right: 0;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 18px; gap: 12px; pointer-events: none;
+}
+#bar > * { pointer-events: auto; }
+.brand { font-weight: 700; letter-spacing: 0.04em; font-size: 15px; }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.controls label { font-size: 12px; color: var(--dim); display: flex; gap: 6px; align-items: center; }
+select, button, .file {
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer;
+}
+.controls .file { color: var(--text); }
+button:hover, select:hover, .file:hover { border-color: var(--accent); }
+body.playing #bar .controls { opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+#actions, #calib-actions {
+  position: fixed; left: 50%; bottom: 7vh; transform: translateX(-50%);
+  display: flex; gap: 10px;
+}
+#actions button, #calib-actions button { padding: 10px 18px; font-size: 14px; }
+#apply-offset { border-color: var(--accent); }
+#hint {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  font-size: 12px; color: var(--dim); pointer-events: none; white-space: nowrap;
+}
+[hidden] { display: none !important; }
