@@ -1,0 +1,83 @@
+import { DEFAULT_KEYS, MODE_LANES, type Mode } from './judge';
+
+/** Key bindings per mode, stored in localStorage. Each lane holds one or more KeyboardEvent.code values. */
+
+const PREFIX = 'beatmapper.keys.';
+/** Keys that keep their own meaning and cannot be bound to a lane. */
+export const RESERVED_CODES = new Set(['Escape', 'Tab', 'F5', 'F11', 'F12']);
+const cache = new Map<Mode, string[][]>();
+
+function valid(mode: Mode, v: unknown): v is string[][] {
+  return (
+    Array.isArray(v) &&
+    v.length === MODE_LANES[mode] &&
+    v.every((l) => Array.isArray(l) && l.length > 0 && l.every((c) => typeof c === 'string' && !RESERVED_CODES.has(c)))
+  );
+}
+
+export function getBindings(mode: Mode): string[][] {
+  const hit = cache.get(mode);
+  if (hit) return hit;
+  let b = DEFAULT_KEYS[mode].map((l) => [...l]);
+  try {
+    const raw = localStorage.getItem(PREFIX + mode);
+    if (raw) {
+      const v = JSON.parse(raw) as unknown;
+      if (valid(mode, v)) b = v;
+    }
+  } catch { /* storage unavailable or bad data: use defaults */ }
+  cache.set(mode, b);
+  return b;
+}
+
+function save(mode: Mode, b: string[][]): void {
+  cache.set(mode, b);
+  try { localStorage.setItem(PREFIX + mode, JSON.stringify(b)); } catch { /* storage unavailable */ }
+}
+
+/**
+ * Binds `code` as the only key of `lane`. If another lane used that key, it loses it;
+ * a lane left with no key takes over this lane's previous first key (a swap).
+ */
+export function setBinding(mode: Mode, lane: number, code: string): void {
+  if (RESERVED_CODES.has(code)) return;
+  const b = getBindings(mode).map((l) => [...l]);
+  const prev = b[lane][0];
+  b[lane] = [code];
+  for (let i = 0; i < b.length; i++) {
+    if (i === lane) continue;
+    b[i] = b[i].filter((c) => c !== code);
+    if (b[i].length === 0) b[i] = [prev];
+  }
+  save(mode, b);
+}
+
+export function resetBindings(mode: Mode): void {
+  cache.delete(mode);
+  try { localStorage.removeItem(PREFIX + mode); } catch { /* storage unavailable */ }
+}
+
+export function laneOfCode(mode: Mode, code: string): number {
+  return getBindings(mode).findIndex((l) => l.includes(code));
+}
+
+const NAMED: Record<string, string> = {
+  ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Space: 'Space',
+  Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\',
+  BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', Backquote: '`',
+  ShiftLeft: 'L-Shift', ShiftRight: 'R-Shift', ControlLeft: 'L-Ctrl', ControlRight: 'R-Ctrl',
+  AltLeft: 'L-Alt', AltRight: 'R-Alt', Enter: 'Enter', Backspace: 'Backspace',
+};
+
+/** Short label for a KeyboardEvent.code ("KeyD" -> "D", "Numpad4" -> "Num4"). */
+export function codeLabel(code: string): string {
+  if (NAMED[code]) return NAMED[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return 'Num' + code.slice(6);
+  return code;
+}
+
+export function laneLabels(mode: Mode): string[] {
+  return getBindings(mode).map((l) => l.map(codeLabel).join(' / '));
+}

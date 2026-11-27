@@ -43,3 +43,17 @@ body.playing #bar .controls { opacity: 0; pointer-events: none; transition: opac
   font-size: 12px; color: var(--dim); pointer-events: none; white-space: nowrap;
 }
 [hidden] { display: none !important; }
+#keys-panel {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(380px, calc(100vw - 32px));
+  background: rgba(14, 17, 30, 0.96); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px 18px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); z-index: 5;
+}
+.keys-head { font-size: 15px; margin-bottom: 12px; }
+.key-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.key-name { font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.key-name::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--lane); }
+.key-btn { min-width: 150px; font-family: "Cascadia Mono", Consolas, monospace; }
+.key-btn.listening { border-color: var(--accent); color: var(--accent); }
+#keys-note { font-size: 12px; color: var(--dim); margin: 12px 0; line-height: 1.5; }
+.keys-foot { display: flex; justify-content: flex-end; gap: 8px; }

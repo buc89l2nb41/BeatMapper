@@ -1,8 +1,9 @@
 import { downmix, type AnalysisResult } from './analysis/index';
 import type { Difficulty } from './analysis/chart';
 import { clickTrack, SongPlayer } from './game/audio';
-import { Judge, MODE_KEYS, playNotes, type Mode } from './game/judge';
-import { LEAD_IN, REVEAL, REVEAL_END, Scene, type Popup, type SongInfo } from './game/scene';
+import { Judge, MODE_LABEL, MODE_LANES, MODES, playNotes, type Mode } from './game/judge';
+import { codeLabel, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding } from './game/keys';
+import { laneColors, LEAD_IN, REVEAL, REVEAL_END, Scene, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
 
@@ -30,6 +31,7 @@ const store = {
 let state: State = 'idle';
 let player: SongPlayer | null = null;
 let mode = store.get('mode', 'orbit3') as Mode;
+if (!MODES.includes(mode)) mode = 'orbit3';
 let difficulty = store.get('difficulty', 'normal') as Difficulty;
 let offsetMs = Number(store.get('offset', '0')) || 0;
 modeSel.value = mode;
@@ -122,6 +124,7 @@ async function loadFile(file: Blob, name: string): Promise<void> {
 
 function startStage(fromTau: number): void {
   if (!info || !analysis) return;
+  closeKeysPanel();
   info.mode = mode;
   info.difficulty = difficulty;
   info.notes = playNotes(analysis.charts[difficulty], mode);
@@ -176,6 +179,7 @@ modeSel.addEventListener('change', () => {
   mode = modeSel.value as Mode;
   store.set('mode', mode);
   modeSel.blur();
+  if (!keysPanel.hidden) renderKeysPanel();
 });
 diffSel.addEventListener('change', () => {
   difficulty = diffSel.value as Difficulty;
@@ -192,6 +196,7 @@ applyOffsetBtn.addEventListener('click', () => {
 });
 
 function startCalibration(): void {
+  closeKeysPanel();
   const p = getPlayer();
   p.stop();
   void p.resume();
@@ -214,7 +219,73 @@ $('calib-apply').addEventListener('click', () => {
 $('calib-retry').addEventListener('click', () => startCalibration());
 $('calib-cancel').addEventListener('click', () => { calib = null; player?.stop(); setState(judge ? 'results' : 'idle'); });
 
+// ---------- key settings ----------
+
+const keysPanel = $('keys-panel');
+const keysRows = $('keys-rows');
+let listenLane = -1;
+
+const LANE_NAMES: Record<Mode, string[]> = {
+  orbit3: ['왼쪽 (저음)', '위 (중음)', '오른쪽 (고음)'],
+  orbit1: ['모든 노트'],
+  line4: ['1번 줄', '2번 줄', '3번 줄', '4번 줄'],
+  line4v: ['1번 줄', '2번 줄', '3번 줄', '4번 줄'],
+};
+
+function renderKeysPanel(): void {
+  $('keys-title').textContent = `키 설정 · ${MODE_LABEL[mode]}`;
+  const binds = getBindings(mode);
+  const colors = laneColors(mode);
+  keysRows.replaceChildren();
+  for (let l = 0; l < MODE_LANES[mode]; l++) {
+    const row = document.createElement('div');
+    row.className = 'key-row';
+    const name = document.createElement('span');
+    name.className = 'key-name';
+    name.style.setProperty('--lane', colors[l]);
+    name.textContent = LANE_NAMES[mode][l];
+    const btn = document.createElement('button');
+    btn.className = 'key-btn' + (listenLane === l ? ' listening' : '');
+    btn.textContent = listenLane === l ? '누를 키를 누르세요…' : binds[l].map(codeLabel).join(' / ');
+    btn.addEventListener('click', () => { listenLane = listenLane === l ? -1 : l; renderKeysPanel(); });
+    row.append(name, btn);
+    keysRows.append(row);
+  }
+  $('keys-note').textContent = listenLane >= 0 ? 'Esc: 바꾸지 않고 취소' : '바꿀 줄을 누른 뒤 원하는 키를 누릅니다. 다른 줄과 겹치면 두 줄의 키가 서로 바뀝니다.';
+}
+
+function handleKeysPanelKey(e: KeyboardEvent): void {
+  if (listenLane < 0) {
+    if (e.code === 'Escape') closeKeysPanel();
+    return;
+  }
+  e.preventDefault();
+  if (e.code !== 'Escape' && !RESERVED_CODES.has(e.code)) setBinding(mode, listenLane, e.code);
+  listenLane = -1;
+  renderKeysPanel();
+}
+
+function openKeysPanel(): void {
+  if (state === 'stage' || state === 'calibrate' || state === 'decoding') return;
+  listenLane = -1;
+  keysPanel.hidden = false;
+  renderKeysPanel();
+}
+
+function closeKeysPanel(): void {
+  listenLane = -1;
+  keysPanel.hidden = true;
+}
+
+$('keys').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); if (keysPanel.hidden) openKeysPanel(); else closeKeysPanel(); });
+$('keys-reset').addEventListener('click', () => { resetBindings(mode); listenLane = -1; renderKeysPanel(); });
+$('keys-close').addEventListener('click', closeKeysPanel);
+
 window.addEventListener('keydown', (e) => {
+  if (!keysPanel.hidden) {
+    handleKeysPanelKey(e);
+    return;
+  }
   if (e.repeat) return;
   if (e.code === 'Escape') {
     if (state === 'stage') { player?.stop(); toResults(); }
@@ -222,8 +293,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (state === 'stage' && info && judge && player) {
-    const lanes = MODE_KEYS[info.mode];
-    const lane = lanes.findIndex((codes) => codes.includes(e.code));
+    const lane = laneOfCode(info.mode, e.code);
     if (lane < 0) return;
     e.preventDefault();
     if (!started) return;

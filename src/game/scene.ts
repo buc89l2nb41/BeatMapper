@@ -1,6 +1,7 @@
 import type { AnalysisResult } from '../analysis/index';
 import type { Difficulty } from '../analysis/chart';
-import { GRADE_LABEL, MODE_KEY_LABELS, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
+import { laneLabels } from './keys';
+import { GRADE_LABEL, isLineMode, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
 
 export const COLORS = {
   bg: '#06070d',
@@ -18,7 +19,7 @@ const LANE3 = ['#ff5d78', '#ffb54d', '#4dd5ff'];
 const LANE1 = ['#9ff0ff'];
 
 export function laneColors(mode: Mode): string[] {
-  return mode === 'line4' ? LANE4 : mode === 'orbit3' ? LANE3 : LANE1;
+  return isLineMode(mode) ? LANE4 : mode === 'orbit3' ? LANE3 : LANE1;
 }
 
 export const DIFF_LABEL: Record<Difficulty, string> = { easy: '쉬움', normal: '보통', hard: '어려움' };
@@ -28,7 +29,7 @@ export const REVEAL = { wave: [0, 1.1], novelty: [0.9, 2.1], beats: [1.9, 2.9], 
 export const REVEAL_END = REVEAL.morph[1];
 /** Time between the end of the morph and song time 0 (count-in). */
 export const LEAD_IN = 2.0;
-export const APPROACH = { orbit3: 1.35, orbit1: 1.35, line4: 1.7 } as Record<Mode, number>;
+export const APPROACH = { orbit3: 1.35, orbit1: 1.35, line4: 1.7, line4v: 1.5 } as Record<Mode, number>;
 
 export interface SongInfo {
   an: AnalysisResult;
@@ -106,12 +107,45 @@ export class Scene {
     return { cx, cy, R, Rc: R * 0.56 };
   }
 
-  private lineGeom() {
+  /**
+   * Track geometry in "field" coordinates: x is time (notes move toward hitX), y spans the 4 lanes.
+   * The horizontal mode draws the field as is. The vertical mode draws the same field rotated
+   * by -90 degrees (see fieldXf), so field x runs up the screen and notes fall onto a hit line near the bottom.
+   */
+  private lineGeom(mode: Mode = 'line4') {
+    if (mode === 'line4v') {
+      const hitX = this.h * 0.17;
+      const laneH = Math.min(this.w * 0.085, this.h * 0.12, 100);
+      const c = this.h / 2;
+      return { hitX, top: c - 2 * laneH, bottom: c + 2 * laneH, laneH, pps: (this.h - hitX) / APPROACH.line4v };
+    }
     const hitX = this.w * 0.16;
     const top = this.h * 0.3;
     const bottom = this.h * 0.8;
     const laneH = (bottom - top) / 4;
     return { hitX, top, bottom, laneH, pps: (this.w - hitX) / APPROACH.line4 };
+  }
+
+  /**
+   * Field -> screen transform for the vertical mode at morph progress m:
+   * screen = sc + R(-90deg * m) * (field - fc). At m = 0 it is the identity (the analysis strip is drawn
+   * flat), at m = 1 field x maps to screen height - x and lanes are centered horizontally.
+   */
+  private fieldXf(m: number): [number, number, number, number, number, number] {
+    const fcx = this.h / 2;
+    const fcy = this.h / 2;
+    const scx = lerp(fcx, this.w / 2, m);
+    const scy = this.h / 2;
+    const th = (-Math.PI / 2) * m;
+    const c = Math.cos(th);
+    const sn = Math.sin(th);
+    return [c, sn, -sn, c, scx - (c * fcx - sn * fcy), scy - (sn * fcx + c * fcy)];
+  }
+
+  private fieldToScreen(mode: Mode, m: number, fx: number, fy: number): [number, number] {
+    if (mode !== 'line4v') return [fx, fy];
+    const [a, b, c, d, e, f] = this.fieldXf(m);
+    return [a * fx + c * fy + e, b * fx + d * fy + f];
   }
 
   /** Direction (radians) a note travels along in orbit modes. */
@@ -238,15 +272,23 @@ export class Scene {
     const m = ease(prog(tau, REVEAL.morph));
     const mode = info.mode;
 
-    if (analyser && m > 0) this.drawSpectrum(analyser, m, mode);
-
     const pW = prog(tau, REVEAL.wave);
     const pN = prog(tau, REVEAL.novelty);
     const pB = prog(tau, REVEAL.beats);
     const pT = prog(tau, REVEAL.notes);
 
-    if (mode === 'line4') this.drawLineField(info, m, now, pW, pN, pB, pT);
-    else this.drawOrbitField(info, m, now, pW, pN, pB, pT);
+    if (isLineMode(mode)) {
+      const g = this.g;
+      g.save();
+      if (mode === 'line4v') g.transform(...this.fieldXf(m));
+      if (analyser && m > 0) this.drawSpectrum(analyser, m, mode);
+      this.drawLineField(info, m, now, pW, pN, pB, pT);
+      g.restore();
+      if (m > 0) this.drawLaneLabels(mode, m);
+    } else {
+      if (analyser && m > 0) this.drawSpectrum(analyser, m, mode);
+      this.drawOrbitField(info, m, now, pW, pN, pB, pT);
+    }
 
     if (m >= 1 && judge) this.drawPlayHud(info, now, judge, now >= 0);
     this.drawPopups(popups, now);
@@ -258,7 +300,7 @@ export class Scene {
       else if (tau < REVEAL.beats[0]) this.caption('② 온셋 감지 (spectral flux)', `온셋 ${Math.round(an.onsets.length * pN)}개`, fade);
       else if (tau < REVEAL.notes[0]) this.caption('③ 템포 · 비트 그리드', `${(an.bpm * clamp01(pB * 1.4)).toFixed(1)} BPM · 비트 ${Math.round(an.beats.length * pB)}개`, fade);
       else if (tau < REVEAL.morph[0]) this.caption('④ 노트 배치', `${DIFF_LABEL[info.difficulty]} · ${Math.round(info.notes.length * pT)}개`, fade);
-      else this.caption('⑤ 레벨로 변환', `${MODE_KEY_LABELS[mode].join('   ')}`, fade);
+      else this.caption('⑤ 레벨로 변환', `${laneLabels(mode).join('   ')}`, fade);
     }
     this.drawStats(info, tau);
 
@@ -271,7 +313,7 @@ export class Scene {
       g.fillStyle = COLORS.text;
       g.textAlign = 'center';
       g.font = `700 ${Math.round(Math.min(this.w, this.h) * 0.09)}px ${SANS}`;
-      const y = mode === 'line4' ? this.h * 0.2 : this.orbitGeom().cy + Math.min(this.w, this.h) * 0.03;
+      const y = mode === 'line4' ? this.h * 0.2 : mode === 'line4v' ? this.h * 0.4 : this.orbitGeom().cy + Math.min(this.w, this.h) * 0.03;
       g.fillText(String(n), this.w / 2, y);
       g.globalAlpha = 1;
     }
@@ -283,9 +325,9 @@ export class Scene {
     analyser.getByteFrequencyData(this.freq);
     const bins = 72;
     g.globalAlpha = 0.5 * m;
-    if (mode === 'line4') {
-      const { hitX, top } = this.lineGeom();
-      const bw = (this.w - hitX) / bins;
+    if (isLineMode(mode)) {
+      const { hitX, top } = this.lineGeom(mode);
+      const bw = ((mode === 'line4v' ? this.h : this.w) - hitX) / bins;
       for (let i = 0; i < bins; i++) {
         const v = this.freq[Math.floor((i / bins) ** 1.6 * this.freq.length * 0.8)] / 255;
         g.fillStyle = LANE4[Math.min(3, Math.floor((i / bins) * 4))];
@@ -340,7 +382,7 @@ export class Scene {
     const g = this.g;
     const an = info.an;
     const s = this.strip();
-    const L = this.lineGeom();
+    const L = this.lineGeom(info.mode);
     const songNow = m < 1 ? -LEAD_IN : now;
     // x(t): strip mapping -> play mapping, interpolated in log scale of px/sec.
     const ppsA = (s.x1 - s.x0) / an.duration;
@@ -363,10 +405,6 @@ export class Scene {
         g.fillStyle = LANE4[l];
         g.globalAlpha = m;
         g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
-        g.fillStyle = COLORS.text;
-        g.font = `600 16px ${MONO}`;
-        g.textAlign = 'center';
-        g.fillText(MODE_KEY_LABELS.line4[l], L.hitX - 36, y + L.laneH / 2 + 6);
       }
       g.globalAlpha = 1;
     }
@@ -453,6 +491,22 @@ export class Scene {
     }
   }
 
+  /** Key labels next to the hit line, drawn upright in screen space for both track directions. */
+  private drawLaneLabels(mode: Mode, m: number): void {
+    const g = this.g;
+    const L = this.lineGeom(mode);
+    const labels = laneLabels(mode);
+    g.globalAlpha = m;
+    g.fillStyle = COLORS.text;
+    g.font = `600 16px ${MONO}`;
+    g.textAlign = 'center';
+    for (let l = 0; l < 4; l++) {
+      const [x, y] = this.fieldToScreen(mode, m, L.hitX - (mode === 'line4v' ? 40 : 36), L.top + (l + 0.5) * L.laneH);
+      g.fillText(labels[l], x, y + 6);
+    }
+    g.globalAlpha = 1;
+  }
+
   private noteGlyph(x: number, y: number, r: number, color: string, glow: number): void {
     const g = this.g;
     if (glow > 0.2) {
@@ -525,7 +579,7 @@ export class Scene {
           g.textAlign = 'center';
           const lx = O.cx + Math.cos(a) * (O.R - 26);
           const ly = O.cy + Math.sin(a) * (O.R - 26) + 5;
-          g.fillText(MODE_KEY_LABELS.orbit3[l], lx, ly);
+          g.fillText(laneLabels('orbit3')[l], lx, ly);
         }
       }
       g.globalAlpha = 1;
@@ -662,7 +716,7 @@ export class Scene {
     // combo + accuracy
     if (!showCombo) {
       // count-in digit is drawn in this spot
-    } else if (info.mode === 'line4') {
+    } else if (isLineMode(info.mode)) {
       g.textAlign = 'right';
       g.fillStyle = COLORS.text;
       g.font = `700 34px ${MONO}`;
@@ -723,9 +777,9 @@ export class Scene {
   }
 
   popupPos(info: SongInfo, ev: HitEvent): [number, number] {
-    if (info.mode === 'line4') {
-      const L = this.lineGeom();
-      return [L.hitX + 60, L.top + (ev.note.lane + 0.5) * L.laneH];
+    if (isLineMode(info.mode)) {
+      const L = this.lineGeom(info.mode);
+      return this.fieldToScreen(info.mode, 1, L.hitX + 60, L.top + (ev.note.lane + 0.5) * L.laneH);
     }
     const O = this.orbitGeom();
     const a = this.noteAngle(info.mode, ev.note, ev.note.t, info.an.bpm);

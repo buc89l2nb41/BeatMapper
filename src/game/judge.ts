@@ -1,17 +1,22 @@
 import type { Note } from '../analysis/chart';
 
-export type Mode = 'orbit3' | 'orbit1' | 'line4';
-export const MODE_LANES: Record<Mode, number> = { orbit3: 3, orbit1: 1, line4: 4 };
-export const MODE_LABEL: Record<Mode, string> = { orbit3: '원형 궤도 3키', orbit1: '원형 궤도 1키', line4: '가로 타임라인 4키' };
-export const MODE_KEYS: Record<Mode, string[][]> = {
+export type Mode = 'orbit3' | 'orbit1' | 'line4' | 'line4v';
+export const MODES: Mode[] = ['orbit3', 'orbit1', 'line4', 'line4v'];
+export const MODE_LANES: Record<Mode, number> = { orbit3: 3, orbit1: 1, line4: 4, line4v: 4 };
+export const MODE_LABEL: Record<Mode, string> = {
+  orbit3: '원형 궤도 3키',
+  orbit1: '원형 궤도 1키',
+  line4: '가로 타임라인 4키',
+  line4v: '세로 낙하 4키',
+};
+/** 4-lane modes: notes travel along a straight track (horizontal or vertical). */
+export const isLineMode = (m: Mode): boolean => m === 'line4' || m === 'line4v';
+/** Default key bindings (KeyboardEvent.code); users can change them in the key settings panel. */
+export const DEFAULT_KEYS: Record<Mode, string[][]> = {
   orbit3: [['KeyD', 'ArrowLeft'], ['KeyF', 'KeyJ', 'ArrowUp'], ['KeyK', 'ArrowRight']],
   orbit1: [['Space', 'KeyF', 'KeyJ']],
   line4: [['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK']],
-};
-export const MODE_KEY_LABELS: Record<Mode, string[]> = {
-  orbit3: ['D / ←', 'F·J / ↑', 'K / →'],
-  orbit1: ['Space'],
-  line4: ['D', 'F', 'J', 'K'],
+  line4v: [['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK']],
 };
 
 export type Grade = 'perfect' | 'great' | 'good' | 'miss';
@@ -37,7 +42,7 @@ export interface HitEvent {
 export function playNotes(notes: Note[], mode: Mode): PlayNote[] {
   return notes.map((n) => ({
     t: n.t,
-    lane: mode === 'orbit3' ? n.lane3 : mode === 'line4' ? n.lane4 : 0,
+    lane: mode === 'orbit3' ? n.lane3 : isLineMode(mode) ? n.lane4 : 0,
     judged: null,
     errMs: 0,
     judgedAt: 0,
