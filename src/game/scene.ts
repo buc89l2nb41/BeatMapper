@@ -1,6 +1,7 @@
 import type { AnalysisResult } from '../analysis/index';
 import type { Difficulty } from '../analysis/chart';
 import { laneLabels } from './keys';
+import { buildPath, type PathData } from './path';
 import { GRADE_LABEL, isDrum, isLineMode, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
 
 export const COLORS = {
@@ -1162,131 +1163,172 @@ export class Scene {
   // --- path mode (궤도 잇기) ---
 
   private pathCache: { key: PlayNote[]; data: PathData } | null = null;
-  private preview: { notes: PlayNote[]; an: { bpm: number } } | null = null;
+  private preview: PathSource | null = null;
 
-  /**
-   * Path layout in tile units. Tile i is note i; the marker circles the previous tile at half a turn per
-   * beat (slower for gaps over 1.5 beats) and reaches tile i at its time, so the bend at each tile shows
-   * the rhythm: 1 beat goes straight on, half a beat turns 90 degrees, a quarter beat folds back sharply.
-   * The turning direction flips every section.
-   */
-  private pathOf(info: { notes: PlayNote[]; an: { bpm: number } }): PathData {
-    if (this.pathCache?.key === info.notes) return this.pathCache.data;
-    const notes = info.notes;
-    const beat = 60 / Math.max(40, info.an.bpm || 120);
-    const pts = [{ x: -1, y: 0 }, { x: 0, y: 0 }];
-    const segs: PathSeg[] = [];
-    let heading = 0;
-    let tPrev = (notes[0]?.t ?? 0) - beat;
-    for (const n of notes) {
-      const g = Math.max(0.05, (n.t - tPrev) / beat);
-      const dir = n.sec % 2 === 0 ? 1 : -1;
-      const phi = heading + Math.PI;
-      const sweep = dir * Math.PI * Math.min(g, 1.5);
-      const arrive = phi + sweep;
-      const last = pts[pts.length - 1];
-      pts.push({ x: last.x + Math.cos(arrive), y: last.y + Math.sin(arrive) });
-      segs.push({ t0: tPrev, t1: n.t, phi, sweep, dir });
-      heading = arrive;
-      tPrev = n.t;
-    }
-    const data = { pts, segs, beat };
-    this.pathCache = { key: notes, data };
+  private pathOf(src: PathSource): PathData {
+    if (this.pathCache?.key === src.notes) return this.pathCache.data;
+    const data = buildPath(src.notes, src.an.beats ?? [], src.an.bpm);
+    this.pathCache = { key: src.notes, data };
     return data;
   }
 
-  /** Fixed practice pattern for the idle preview (120 BPM, varied gaps). */
-  private previewPath(): { notes: PlayNote[]; an: { bpm: number } } {
+  /** Practice pattern for the idle preview (120 BPM): straights, 8ths, 16ths, triplets, a rest. */
+  private previewPath(): PathSource {
     if (this.preview) return this.preview;
-    const gaps = [1, 1, 0.5, 0.5, 1, 1.5, 0.5, 1, 0.25, 0.75, 1, 1, 2, 0.5, 0.5, 0.5, 0.5, 1];
+    // sections take turns: mixed (x1), dense 16ths (x2), sparse (x1/2)
+    const pats = [
+      [1, 1, 0.5, 0.5, 1, 0.5, 0.5, 0.5, 0.5, 1, 2 / 3, 2 / 3, 2 / 3, 1, 0.5, 1],
+      [0.25, 0.25, 0.5, 0.25, 0.25, 0.25, 0.25, 0.5, 0.25, 0.25, 0.5, 0.25, 0.25, 0.25, 0.25, 0.5],
+      [2, 1.5, 2, 2, 1.5, 2.5, 2, 2],
+    ];
     const notes: PlayNote[] = [];
     let t = 1;
-    for (let i = 0; t < 130; i++) {
-      t += gaps[i % gaps.length] * 0.5;
-      notes.push({ t, end: t, lane: 0, kind: 'tap', band: 1, big: false, judged: null, errMs: 0, judgedAt: 0, tail: null, tailGrade: null, rel: false, dbl: false, rollHits: 0, sec: Math.floor(i / 16) });
+    for (let sec = 0; t < 130; sec++) {
+      for (const gp of pats[sec % 3]) {
+        t += gp * 0.5;
+        notes.push({ t, end: t, lane: 0, kind: 'tap', band: 1, big: false, judged: null, errMs: 0, judgedAt: 0, tail: null, tailGrade: null, rel: false, dbl: false, rollHits: 0, sec });
+      }
     }
     this.preview = { notes, an: { bpm: 120 } };
     return this.preview;
   }
 
-  private drawPathField(info: { notes: PlayNote[]; an: { bpm: number } }, now: number, a: number, judge: Judge | null = null): void {
+  private drawPathField(src: PathSource, now: number, a: number, judge: Judge | null = null): void {
     const g = this.g;
-    const P = this.pathOf(info);
-    if (!P.segs.length || a <= 0) return;
+    const P = this.pathOf(src);
+    if (!P.steps.length || a <= 0) return;
     void judge;
-    // current segment: the last one that started
+    // current step: the last one that started
     let k = 0;
     let lo = 0;
-    let hi = P.segs.length - 1;
+    let hi = P.steps.length - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (P.segs[mid].t0 <= now) { k = mid; lo = mid + 1; } else hi = mid - 1;
+      if (P.steps[mid].t0 <= now) { k = mid; lo = mid + 1; } else hi = mid - 1;
     }
-    const seg = P.segs[k];
-    const prog = Math.min(1, (now - seg.t0) / Math.max(1e-3, seg.t1 - seg.t0));
-    // before the first tile the marker just keeps circling the start
-    const theta = now < seg.t0 ? seg.phi + seg.dir * Math.PI * ((now - seg.t0) / P.beat) : seg.phi + seg.sweep * prog;
-    const pivot = P.pts[k + 1];
-    const next = P.pts[k + 2];
-    const ease = prog * prog * (3 - 2 * prog);
-    const cam = { x: pivot.x + (next.x - pivot.x) * ease, y: pivot.y + (next.y - pivot.y) * ease };
+    const st = P.steps[k];
+    const prog = Math.min(1, (now - st.t0) / Math.max(1e-3, st.t1 - st.t0));
+    // before the first note the marker keeps circling the start tile at half a turn per beat
+    const theta = now < st.t0 ? st.m0 + Math.sign(st.sweep || 1) * Math.PI * ((now - st.t0) / P.beat) : st.m0 + st.sweep * prog;
+    const pivot = P.tiles[st.pivot];
+    // camera: glides from the pivot toward the next tile
+    const nextTile = P.tiles[Math.min(P.tiles.length - 1, st.pivot + 1)];
+    const ease = st.mid ? 0 : prog * prog * (3 - 2 * prog);
+    const cam = { x: pivot.x + (nextTile.x - pivot.x) * ease * 0.9, y: pivot.y + (nextTile.y - pivot.y) * ease * 0.9 };
     // tile spacing follows the scroll speed setting
     const D = Math.min(this.w, this.h) * 0.075 * Math.sqrt(Math.max(0.5, Math.min(4, BASE_APPROACH.path1 / APPROACH.path1)));
     const cx = this.w / 2;
     const cy = this.h * 0.58;
     const S = (p: { x: number; y: number }): [number, number] => [cx + (p.x - cam.x) * D, cy + (p.y - cam.y) * D];
     const inView = ([x, y]: [number, number]) => x > -60 && x < this.w + 60 && y > -60 && y < this.h + 60;
-    const first = Math.max(1, k - 3);
-    const lastIdx = Math.min(P.pts.length - 1, k + 26);
-    /** Tiles further ahead fade out so the path stays readable where it folds over itself. */
-    const fade = (i: number) => Math.max(0, 1 - (i - k - 2) / 24);
+    const first = Math.max(0, st.pivot - 4);
+    const last = Math.min(P.tiles.length - 1, st.pivot + 60);
+    /** Tiles further ahead fade out. */
+    const fade = (i: number) => Math.max(0.15, Math.min(1, 1 - (i - st.pivot - 20) / 50));
+    const noteDone = (idx: number) => idx >= 0 && src.notes[idx].judged !== null;
 
-    // path line
-    g.globalAlpha = 0.35 * a;
-    g.strokeStyle = COLORS.ring;
-    g.lineWidth = 2;
-    g.beginPath();
-    for (let i = first; i <= lastIdx; i++) {
-      const [x, y] = S(P.pts[i]);
-      if (i === first) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    g.stroke();
-
-    // tiles (drawn far to near so the next tile is on top)
-    const tileR = D * 0.17;
-    for (let i = lastIdx; i >= first; i--) {
-      const p = S(P.pts[i]);
-      if (!inView(p)) continue;
-      const n = i >= 2 ? info.notes[i - 2] : null;
-      const dirOut = i + 1 < P.pts.length ? Math.atan2(P.pts[i + 1].y - P.pts[i].y, P.pts[i + 1].x - P.pts[i].x) : 0;
-      const color = n ? LANE4[n.sec % 4] : COLORS.dim;
-      const isNext = i === k + 2;
-      const done = n?.judged && n.judged !== 'miss';
-      g.globalAlpha = a * (n?.judged === 'miss' ? 0.25 : done ? 0.3 : 1) * Math.min(1, fade(i));
-      g.save();
-      g.translate(p[0], p[1]);
-      g.rotate(dirOut);
-      g.fillStyle = done ? COLORS.dim : color;
-      if (isNext) { g.shadowColor = color; g.shadowBlur = 16; }
-      this.roundRect(-tileR, -tileR, tileR * 2, tileR * 2, tileR * 0.45);
-      g.fill();
+    // tiles: each is a thick bent piece from the midpoint with the previous tile, through its centre, to
+    // the midpoint with the next, so neighbours join and the corner shape shows the timing (no lines).
+    // Colour shows the speed: warm = faster, cool = slower, light = normal.
+    const tileW = D * 0.36;
+    const speedColor = (t: { speed: number; slow: boolean }) => (t.slow || t.speed < 1 ? LANE4[2] : t.speed > 1 ? LANE4[0] : '#dfe6ff');
+    const mid = (u: { x: number; y: number }, v: { x: number; y: number }) => ({ x: (u.x + v.x) / 2, y: (u.y + v.y) / 2 });
+    const toward = (u: { x: number; y: number }, v: { x: number; y: number }, d: number) => {
+      const l = Math.hypot(v.x - u.x, v.y - u.y) || 1;
+      return { x: u.x + ((v.x - u.x) / l) * d, y: u.y + ((v.y - u.y) / l) * d };
+    };
+    g.lineJoin = 'miter';
+    g.miterLimit = 3;
+    g.lineCap = 'butt';
+    for (let i = last; i >= first; i--) {
+      const tile = P.tiles[i];
+      const c = S(tile);
+      if (!inView(c)) continue;
+      const prev = P.tiles[i - 1];
+      const next = P.tiles[i + 1];
+      // ends: halfway to the neighbours (or half a tile straight on at the start and end), with a thin gap
+      let A = prev ? mid(prev, tile) : { x: tile.x - (next ? next.x - tile.x : 1) / 2, y: tile.y - (next ? next.y - tile.y : 0) / 2 };
+      let B = next ? mid(tile, next) : { x: tile.x + (tile.x - (prev?.x ?? tile.x - 1)) / 2, y: tile.y + (tile.y - (prev?.y ?? tile.y)) / 2 };
+      A = toward(A, tile, 0.05);
+      B = toward(B, tile, 0.05);
+      const n = tile.note >= 0 ? src.notes[tile.note] : null;
+      const isNext = i === st.pivot + 1 && !st.mid;
+      const done = n && noteDone(tile.note) && n.judged !== 'miss';
+      const al = a * fade(i) * (n?.judged === 'miss' ? 0.3 : done ? 0.3 : 1);
+      const [ax, ay] = S(A);
+      const [bx, by] = S(B);
+      const shape = () => { g.beginPath(); g.moveTo(ax, ay); g.lineTo(c[0], c[1]); g.lineTo(bx, by); };
+      // outline, then the fill
+      g.globalAlpha = al;
+      g.strokeStyle = isNext ? '#ffffff' : 'rgba(6,7,13,0.9)';
+      g.lineWidth = tileW + (isNext ? 6 : 3);
+      shape();
+      g.stroke();
+      g.strokeStyle = done ? COLORS.dim : speedColor(tile);
+      g.lineWidth = tileW;
+      if (isNext) { g.shadowColor = speedColor(tile); g.shadowBlur = 14; }
+      shape();
+      g.stroke();
       g.shadowBlur = 0;
-      if (n?.dbl) {
-        g.strokeStyle = '#ffffff';
+      // twirl: a small arrow arc on the tile, pointing the new way round
+      if (tile.twirl) {
+        const d = P.steps.find((s2) => s2.pivot === i)?.sweep ?? 1;
+        g.strokeStyle = 'rgba(6,7,13,0.85)';
+        g.fillStyle = 'rgba(6,7,13,0.85)';
         g.lineWidth = 2;
-        this.roundRect(-tileR * 1.35, -tileR * 1.35, tileR * 2.7, tileR * 2.7, tileR * 0.6);
+        const r = tileW * 0.28;
+        g.beginPath();
+        g.arc(c[0], c[1], r, d > 0 ? -2.2 : 2.2, 0, d < 0);
         g.stroke();
+        g.beginPath();
+        g.moveTo(c[0] + r + 3, c[1]);
+        g.lineTo(c[0] + r - 3, c[1]);
+        g.lineTo(c[0] + r, c[1] + (d > 0 ? 5 : -5));
+        g.fill();
       }
-      if (isNext) {
-        g.strokeStyle = '#ffffff';
-        g.lineWidth = 2.5;
-        this.roundRect(-tileR * 1.2, -tileR * 1.2, tileR * 2.4, tileR * 2.4, tileR * 0.5);
-        g.stroke();
+      if (tile.badge || tile.slow) {
+        // speed change label: readable well before the marker gets there
+        const text = tile.badge || '쉼 (느리게)';
+        g.font = `700 12px ${SANS}`;
+        const tw = g.measureText(text).width + 12;
+        g.globalAlpha = Math.max(al, 0.5 * a);
+        g.fillStyle = speedColor(tile);
+        this.roundRect(c[0] - tw / 2, c[1] - tileW - 22, tw, 18, 9);
+        g.fill();
+        g.fillStyle = '#06070d';
+        g.textAlign = 'center';
+        g.fillText(text, c[0], c[1] - tileW - 9);
       }
+    }
+    g.lineJoin = 'round';
+    g.globalAlpha = 1;
+    const tileR = tileW * 0.5;
+
+    // spin marks on the orbit of their tile: hit when the marker passes them
+    for (let j = Math.max(0, k - 2); j < Math.min(P.steps.length, k + 24); j++) {
+      const s = P.steps[j];
+      if (!s.mid || s.pivot < first || s.pivot > last) continue;
+      const nIdx = src.notes.length ? j : -1;
+      if (nIdx >= 0 && noteDone(nIdx) && src.notes[nIdx].judged !== 'miss') continue;
+      const ang = s.m0 + s.sweep;
+      const [qx, qy] = S(P.tiles[s.pivot]);
+      const mx = qx + Math.cos(ang) * D;
+      const my = qy + Math.sin(ang) * D;
+      g.globalAlpha = a * fade(s.pivot) * (nIdx >= 0 && src.notes[nIdx].judged === 'miss' ? 0.3 : 1);
+      g.fillStyle = LANE4[src.notes[nIdx]?.sec % 4] ?? COLORS.text;
+      g.save();
+      g.translate(mx, my);
+      g.rotate(ang + Math.sign(s.sweep) * Math.PI / 2);
+      g.beginPath();
+      g.moveTo(tileR * 0.9, 0);
+      g.lineTo(-tileR * 0.6, tileR * 0.7);
+      g.lineTo(-tileR * 0.6, -tileR * 0.7);
+      g.closePath();
+      g.fill();
       g.restore();
     }
 
-    // orbit of the marker around the current tile, and a short trail behind it
+    // orbit of the marker around the pivot, and a short trail
     const [px, py] = S(pivot);
     g.globalAlpha = 0.18 * a;
     g.strokeStyle = COLORS.ring;
@@ -1295,24 +1337,26 @@ export class Scene {
     g.arc(px, py, D, 0, Math.PI * 2);
     g.stroke();
     const markColor = LANE1[0];
+    const dirSign = Math.sign(st.sweep || 1);
     g.globalAlpha = 0.6 * a;
     g.strokeStyle = markColor;
     g.lineWidth = tileR * 0.7;
     g.lineCap = 'round';
     g.beginPath();
-    if (seg.dir > 0) g.arc(px, py, D, theta - 0.7, theta);
+    if (dirSign > 0) g.arc(px, py, D, theta - 0.7, theta);
     else g.arc(px, py, D, theta, theta + 0.7);
     g.stroke();
     g.lineCap = 'butt';
-    // pivot glow
-    g.globalAlpha = 0.5 * a;
-    g.fillStyle = '#ffffff';
-    g.beginPath();
-    g.arc(px, py, tileR * 0.45, 0, Math.PI * 2);
-    g.fill();
-    // the marker itself, in the chosen note skin
+    // the resting marker on the pivot, and the circling one in the chosen note skin
     g.globalAlpha = a;
-    this.noteGlyph(px + Math.cos(theta) * D, py + Math.sin(theta) * D, tileR * 1.05, markColor, 1, theta + seg.dir * Math.PI / 2);
+    this.noteGlyph(px, py, tileR * 0.8, COLORS.ring, 0.6, 0);
+    this.noteGlyph(px + Math.cos(theta) * D, py + Math.sin(theta) * D, tileR * 1.05, markColor, 1, theta + dirSign * Math.PI / 2);
+    if (st.slow && now >= st.t0) {
+      g.fillStyle = COLORS.dim;
+      g.font = `600 12px ${SANS}`;
+      g.textAlign = 'center';
+      g.fillText('천천히', px, py + D + 18);
+    }
     g.globalAlpha = 1;
   }
 
@@ -1622,8 +1666,8 @@ export class Scene {
 
 export { MODE_LANES };
 
-interface PathSeg { t0: number; t1: number; phi: number; sweep: number; dir: number }
-interface PathData { pts: { x: number; y: number }[]; segs: PathSeg[]; beat: number }
+/** What the path mode needs from a song (the idle preview passes a made-up one). */
+interface PathSource { notes: PlayNote[]; an: { bpm: number; beats?: number[] } }
 
 /** Hit notes disappear; holds stay while held, rolls until they end. */
 function noteGone(n: PlayNote): boolean {
