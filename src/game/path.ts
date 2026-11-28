@@ -1,7 +1,7 @@
 import type { PlayNote } from './judge';
 
 /**
- * Path for the "궤도 잇기" mode.
+ * Path for the "박자 징검다리" mode.
  *
  * Two markers take turns: one rests on a tile (the pivot) while the other circles it. A press on the
  * beat moves the pivot onto the tile under the circling marker, and the markers swap. At normal speed

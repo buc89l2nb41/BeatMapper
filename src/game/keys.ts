@@ -1,4 +1,4 @@
-import { DEFAULT_KEYS, MODE_LANES, SLOT_LANE, type Mode } from './judge';
+import { DEFAULT_KEYS, MODE_LANES, SLOT_DIR, SLOT_LANE, type Mode } from './judge';
 
 /**
  * Key bindings per mode, stored in localStorage. Each key slot holds one or more KeyboardEvent.code values;
@@ -62,6 +62,13 @@ export function resetBindings(mode: Mode): void {
 
 export function slotOfCode(mode: Mode, code: string): number {
   return getBindings(mode).findIndex((l) => l.includes(code));
+}
+
+/** Cut mode: the direction a key cuts in (0 up, 1 right, 2 down, 3 left), or -1. */
+export function dirOfCode(mode: Mode, code: string): number {
+  const dirs = SLOT_DIR[mode];
+  const s = slotOfCode(mode, code);
+  return dirs && s >= 0 ? dirs[s] : -1;
 }
 
 /** Judged lane a key plays in this mode, or -1. */

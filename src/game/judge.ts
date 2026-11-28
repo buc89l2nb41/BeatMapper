@@ -1,16 +1,34 @@
 import type { Note } from '../analysis/chart';
 
-export type Mode = 'orbit3' | 'orbit1' | 'line4v' | 'drum2' | 'path1';
-export const MODES: Mode[] = ['orbit3', 'orbit1', 'line4v', 'drum2', 'path1'];
-/** Judged lanes per mode. */
-export const MODE_LANES: Record<Mode, number> = { orbit3: 3, orbit1: 1, line4v: 4, drum2: 2, path1: 1 };
+export type Mode = 'orbit3' | 'orbit1' | 'line4v' | 'drum2' | 'path1' | 'slash2' | 'deck6';
+export const MODES: Mode[] = ['orbit3', 'orbit1', 'line4v', 'drum2', 'path1', 'slash2', 'deck6'];
+/** Judged lanes per mode (the 6-lane mode has a 7th lane: Space for flick notes). */
+export const MODE_LANES: Record<Mode, number> = { orbit3: 3, orbit1: 1, line4v: 4, drum2: 2, path1: 1, slash2: 1, deck6: 7 };
 export const MODE_LABEL: Record<Mode, string> = {
   orbit3: '원형 궤도 3키',
   orbit1: '원형 궤도 1키',
   line4v: '세로 낙하 4키',
   drum2: '두 음 드럼',
-  path1: '궤도 잇기',
+  path1: '박자 징검다리',
+  slash2: '리듬 닌자',
+  deck6: '원근 6레인',
 };
+/**
+ * 리듬 닌자: notes fly toward the player in perspective, each with an arrow, and are cut with the mouse
+ * as they arrive: hold the button and swipe through the note along its arrow. A wrong direction is a
+ * miss; dot notes take any direction. No keys.
+ */
+export const isSlash = (m: Mode): boolean => m === 'slash2';
+/**
+ * 원근 6레인: a 6-lane track running into the distance. Notes can be 1-3 lanes wide: a wide note needs
+ * every key under it pressed together. Holds stay held while any key under them is down, and flick
+ * notes are hit with Space.
+ */
+export const isDeck = (m: Mode): boolean => m === 'deck6';
+/** Directions for the cut mode: 0 up, 1 right, 2 down, 3 left; 4 = dot (any direction). */
+export const DIR_ANY = 4;
+/** Lane of the flick key in the 6-lane mode. */
+export const FLICK_LANE = 6;
 /** One-key modes: they use the rhythm-first 1-key chart. */
 export const isOneKey = (m: Mode): boolean => m === 'orbit1' || m === 'path1';
 /** Modes whose notes travel along a straight track (vertical 4-key, horizontal drum). */
@@ -30,7 +48,11 @@ export const SLOT_LANE: Record<Mode, number[]> = {
   line4v: [0, 1, 2, 3],
   drum2: [1, 0, 0, 1],
   path1: [0],
+  deck6: [0, 1, 2, 3, 4, 5, 6],
+  slash2: [], // mouse only
 };
+/** Direction of each key slot, for modes whose keys cut in a direction (none at the moment). */
+export const SLOT_DIR: Partial<Record<Mode, number[]>> = {};
 /** Default key bindings per slot (KeyboardEvent.code); users can change them in the key settings panel. */
 export const DEFAULT_KEYS: Record<Mode, string[][]> = {
   orbit3: [['KeyD', 'ArrowLeft'], ['KeyF', 'KeyJ', 'ArrowUp'], ['KeyK', 'ArrowRight']],
@@ -38,6 +60,8 @@ export const DEFAULT_KEYS: Record<Mode, string[][]> = {
   line4v: [['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK']],
   drum2: [['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK']],
   path1: [['Space', 'KeyF', 'KeyJ']],
+  deck6: [['KeyS'], ['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK'], ['KeyL'], ['Space']],
+  slash2: [],
 };
 
 export type Grade = 'perfect' | 'great' | 'good' | 'miss';
@@ -78,6 +102,20 @@ export interface PlayNote {
   /** Estimated pitch (MIDI) and section index, carried over from the chart. */
   pitch?: number;
   sec: number;
+  /** Lanes the note covers for judging: lane .. lane + w - 1. */
+  w: number;
+  /** Where the note is drawn: first column and width (6-lane mode), or column 0..3 (cut mode). */
+  col: number;
+  cw: number;
+  /** Cut mode: row 0 (top) .. 2 (bottom) and direction (see DIR_ANY); -1 elsewhere. */
+  row: number;
+  dir: number;
+  /** 6-lane mode: a flick note (hit with Space). */
+  flick: boolean;
+  /** Cut mode: the note was hit in the wrong direction. */
+  wrongDir?: boolean;
+  /** Wide notes: lanes pressed so far (every lane under the note must be pressed). */
+  pressed?: number[];
 }
 
 export interface HitEvent {
@@ -103,7 +141,144 @@ function laneOf(n: Note, mode: Mode): number {
  * A hold stays a hold only if its lane is free until it ends (in the drum mode holds become rolls,
  * which need the whole track free).
  */
-export function playNotes(notes: Note[], mode: Mode): PlayNote[] {
+function basePlayNote(n: Note, lane: number): PlayNote {
+  return {
+    t: n.t, end: n.t, lane, kind: 'tap', band: n.band, big: false, judged: null, errMs: 0, judgedAt: 0,
+    tail: null, tailGrade: null, rel: false, dbl: false, rollHits: 0, pitch: n.pitch, sec: n.sec ?? 0,
+    w: 1, col: lane, cw: 1, row: -1, dir: -1, flick: false,
+  };
+}
+
+/**
+ * Cut mode notes (one blade, the mouse). Column from the lane, row from the band (low bottom, high
+ * top). The swings alternate (down, up, down...) so the cuts flow; after a pause a new swing starts from
+ * the row (top row up, bottom row down, middle row away from the centre); very quick repeats (under
+ * 160 ms) are dots, any direction. Two notes at once stay side by side and take one swing.
+ */
+/** Cut mode: smallest time between swipes per difficulty (a mouse swipe needs room). */
+const SLASH_GAP: Record<string, number> = { easy: 0.9, normal: 0.45, hard: 0.3 };
+
+function slashNotes(notes: Note[], difficulty = 'normal'): PlayNote[] {
+  // keep the strongest onsets first, at least SLASH_GAP apart; two at once only on hard
+  const minGap = SLASH_GAP[difficulty] ?? 0.5;
+  const byStrength = [...notes].sort((a, b) => b.strength - a.strength);
+  const kept: Note[] = [];
+  const times: number[] = [];
+  for (const n of byStrength) {
+    const same = times.findIndex((t) => Math.abs(t - n.t) < 0.005);
+    if (same >= 0) {
+      if (difficulty === 'hard' && kept.filter((k) => Math.abs(k.t - n.t) < 0.005).length < 2) kept.push(n);
+      continue;
+    }
+    if (times.some((t) => Math.abs(t - n.t) < minGap)) continue;
+    times.push(n.t);
+    kept.push(n);
+  }
+  const sorted = kept.sort((a, b) => a.t - b.t);
+  const out: PlayNote[] = [];
+  let last = { t: -9, dir: 0 };
+  const opposite = [2, 3, 0, 1, 2];
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j < sorted.length && sorted[j].t - sorted[i].t < 0.005) j++;
+    const group = sorted.slice(i, j).slice(0, 2);
+    i = j;
+    const gap = group[0].t - last.t;
+    const rowOf = (n: Note) => (n.band === 0 ? 2 : n.band === 3 ? 0 : 1);
+    const first = group[0];
+    let dir: number;
+    if (gap < 0.16) dir = DIR_ANY;
+    else if (gap > 1.2) dir = rowOf(first) === 0 ? 0 : rowOf(first) === 2 ? 2 : first.lane4 <= 1 ? 3 : 1;
+    else dir = opposite[last.dir];
+    const usedCol = new Set<number>();
+    for (const n of group) {
+      const p = basePlayNote(n, 0);
+      p.col = n.lane4;
+      if (usedCol.has(p.col)) p.col = p.col < 2 ? p.col + 1 : p.col - 1;
+      usedCol.add(p.col);
+      p.row = rowOf(n);
+      p.dir = dir;
+      out.push(p);
+    }
+    last = { t: first.t, dir };
+  }
+  return out;
+}
+
+/**
+ * 6-lane notes. The four bands spread over six lanes; the strongest notes are 2-3 lanes wide; chords
+ * stay side by side; long notes are holds over their width; strong notes before a pause become flicks.
+ */
+function deckNotes(notes: Note[]): PlayNote[] {
+  const sorted = [...notes].sort((a, b) => a.t - b.t);
+  const str = sorted.map((n) => n.strength).sort((a, b) => a - b);
+  const q = (f: number) => str[Math.min(str.length - 1, Math.floor(str.length * f))] ?? 1;
+  const wide2 = q(0.85);
+  const wide3 = q(0.96);
+  const flickMin = q(0.6);
+  const out: PlayNote[] = [];
+  const flickCands: PlayNote[] = [];
+  const strengthOf = new Map<PlayNote, number>();
+  for (let i = 0; i < sorted.length; ) {
+    let j = i;
+    while (j < sorted.length && sorted[j].t - sorted[i].t < 0.005) j++;
+    const group = sorted.slice(i, j);
+    i = j;
+    const taken: boolean[] = [false, false, false, false, false, false];
+    const nextT = sorted[j]?.t ?? Infinity;
+    for (const n of group) {
+      let w = n.strength >= wide3 ? 3 : n.strength >= wide2 ? 2 : 1;
+      if (group.length > 1) w = Math.min(w, 2);
+      let col = Math.min(6 - w, [0, 2, 3, 5][n.lane4] ?? 0);
+      // chords: slide to the nearest free span
+      const free = (c: number) => { for (let k = c; k < c + w; k++) if (taken[k]) return false; return true; };
+      if (!free(col)) {
+        let found = -1;
+        for (let d = 1; d < 6 && found < 0; d++) for (const c of [col - d, col + d]) if (c >= 0 && c + w <= 6 && free(c)) { found = c; break; }
+        if (found < 0) continue;
+        col = found;
+      }
+      for (let k = col; k < col + w; k++) taken[k] = true;
+      const p = basePlayNote(n, col);
+      strengthOf.set(p, n.strength);
+      p.w = w;
+      p.col = col;
+      p.cw = w;
+      if (n.dur > 0) {
+        p.kind = 'hold';
+        p.end = n.t + n.dur;
+        p.rel = !!n.rel;
+      } else if (group.length === 1 && n.strength >= flickMin && nextT - n.t >= 0.3) {
+        flickCands.push(p);
+      }
+      out.push(p);
+    }
+  }
+  // flicks: the strongest candidates, at least 1.5 s apart, up to 8% of the notes
+  const picked: number[] = [];
+  for (const p of flickCands.sort((x, y) => (strengthOf.get(y) ?? 0) - (strengthOf.get(x) ?? 0))) {
+    if (picked.length >= Math.round(out.length * 0.08)) break;
+    if (picked.some((t) => Math.abs(t - p.t) < 1.5)) continue;
+    picked.push(p.t);
+    p.flick = true;
+    p.lane = FLICK_LANE;
+    p.w = 1;
+  }
+  // holds need their lanes free until they end
+  for (let a = 0; a < out.length; a++) {
+    const n = out[a];
+    if (n.kind !== 'hold') continue;
+    for (let k = a + 1; k < out.length && out[k].t <= n.end + 0.15; k++) {
+      const o = out[k];
+      if (o.flick || (o.col < n.col + n.cw && n.col < o.col + o.cw)) { n.kind = 'tap'; n.end = n.t; n.rel = false; break; }
+    }
+  }
+  return out;
+}
+
+export function playNotes(notes: Note[], mode: Mode, difficulty?: string): PlayNote[] {
+  if (mode === 'slash2') return slashNotes(notes, difficulty);
+  if (mode === 'deck6') return deckNotes(notes);
   const sorted = [...notes].sort((a, b) => a.t - b.t);
   const out: PlayNote[] = [];
   for (let i = 0; i < sorted.length; ) {
@@ -129,6 +304,7 @@ export function playNotes(notes: Note[], mode: Mode): PlayNote[] {
       rollHits: 0,
       pitch: n.pitch,
       sec: n.sec ?? 0,
+      w: 1, col: lane, cw: 1, row: -1, dir: -1, flick: false,
     });
     if (mode === 'drum2' || isOneKey(mode)) {
       const main = group.reduce((a, b) => (b.dur > a.dur ? b : a));
@@ -195,8 +371,12 @@ export class Judge {
   /** Holds whose head was hit and whose key is still down. */
   private active: PlayNote[] = [];
 
-  constructor(notes: PlayNote[]) {
+  /** Timing windows are multiplied by this (wider for mouse cuts). */
+  readonly scale: number;
+
+  constructor(notes: PlayNote[], scale = 1) {
     this.notes = notes;
+    this.scale = scale;
   }
 
   private emit(ev: HitEvent, out?: HitEvent[]): HitEvent {
@@ -213,7 +393,7 @@ export class Judge {
   /** Misses notes past the late window, finishes rolls and holds that reached their end. */
   update(songTime: number): HitEvent[] {
     const out: HitEvent[] = [];
-    const late = WINDOWS_MS.good / 1000;
+    const late = (WINDOWS_MS.good / 1000) * this.scale;
     while (this.cursor < this.notes.length && this.notes[this.cursor].judged) this.cursor++;
     for (let i = this.cursor; i < this.notes.length; i++) {
       const n = this.notes[i];
@@ -246,9 +426,12 @@ export class Judge {
     return this.emit({ note: n, grade, errMs, at: t, kind: 'tail' }, out);
   }
 
-  /** A key press in `lane` at song time `t` (already offset-corrected). */
-  press(lane: number, t: number): HitEvent | null {
-    const win = WINDOWS_MS.good / 1000;
+  /**
+   * A key press in `lane` at song time `t` (already offset-corrected). `dir` is the key's direction in
+   * the cut mode (-1 elsewhere): pressing a note's lane in the wrong direction is a miss.
+   */
+  press(lane: number, t: number, dir = -1): HitEvent | null {
+    const win = (WINDOWS_MS.good / 1000) * this.scale;
     let best: PlayNote | null = null;
     let bestD = Infinity;
     let roll: PlayNote | null = null;
@@ -260,7 +443,8 @@ export class Judge {
         if (t >= n.t - win && t <= n.end) roll = n; // any drum key counts inside a roll
         continue;
       }
-      if (n.lane !== lane) continue;
+      if (lane < n.lane || lane >= n.lane + n.w) continue;
+      if (n.pressed?.includes(lane)) continue; // that key is already down for this wide note
       const d = Math.abs(n.t - t);
       if (d <= win && d < bestD) { best = n; bestD = d; }
     }
@@ -269,8 +453,20 @@ export class Judge {
       roll.rollHits++;
       return this.emit({ note: roll, grade: 'perfect', errMs: 0, at: t, kind: 'roll' });
     }
+    // a wide note needs every key under it: it is judged when the last one goes down
+    if (best.w > 1) {
+      best.pressed = [...(best.pressed ?? []), lane];
+      if (best.pressed.length < best.w) return null;
+    }
+    const wrong = best.dir >= 0 && best.dir !== DIR_ANY && dir >= 0 && dir !== best.dir;
+    return this.judgeNote(best, t, wrong);
+  }
+
+  /** Judges one given note at song time t (the mouse cut finds the note itself); `wrong` = wrong direction. */
+  judgeNote(best: PlayNote, t: number, wrong = false): HitEvent {
     const errMs = (t - best.t) * 1000;
-    const grade = gradeOf(Math.abs(errMs));
+    if (wrong) best.wrongDir = true;
+    const grade = wrong ? 'miss' : gradeOf(Math.abs(errMs) / this.scale);
     best.judged = grade;
     best.errMs = errMs;
     best.judgedAt = t;
@@ -281,9 +477,13 @@ export class Judge {
     return this.emit({ note: best, grade, errMs, at: t });
   }
 
-  /** The last key of `lane` was released at song time `t`. */
-  release(lane: number, t: number): HitEvent | null {
-    const n = this.active.find((x) => x.lane === lane);
+  /**
+   * A key of `lane` was released at song time `t`; `down` holds the lanes still pressed. A hold ends
+   * when no key under it is down any more.
+   */
+  release(lane: number, t: number, down: Set<number> = new Set()): HitEvent | null {
+    const under = (x: PlayNote, l: number) => l >= x.lane && l < x.lane + x.w;
+    const n = this.active.find((x) => under(x, lane) && ![...down].some((l) => under(x, l)));
     if (!n) return null;
     if (n.rel) {
       const errMs = (t - n.end) * 1000;
@@ -295,7 +495,11 @@ export class Judge {
   /** After a pause: holds whose key is no longer down are broken. */
   breakUnheld(lanesDown: Set<number>, t: number): HitEvent[] {
     const out: HitEvent[] = [];
-    for (const n of [...this.active]) if (!lanesDown.has(n.lane)) this.finishHold(n, 'miss', t, out, -1);
+    for (const n of [...this.active]) {
+      let held = false;
+      for (let l = n.lane; l < n.lane + n.w; l++) if (lanesDown.has(l)) held = true;
+      if (!held) this.finishHold(n, 'miss', t, out, -1);
+    }
     return out;
   }
 

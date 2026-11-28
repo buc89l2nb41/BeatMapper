@@ -1,9 +1,9 @@
 import { downmix, type AnalysisResult } from './analysis/index';
 import type { Difficulty } from './analysis/chart';
 import { CALIB_PRACTICE, calibrationTimes, clickTrack, SongPlayer } from './game/audio';
-import { isOneKey, Judge, MODE_LABEL, MODES, playNotes, SLOT_LANE, type HitEvent, type Mode } from './game/judge';
+import { isOneKey, isSlash, Judge, MODE_LABEL, MODES, playNotes, SLOT_LANE, type HitEvent, type Mode } from './game/judge';
 import { HIT_STYLES, HitSounds, intensityCurve, playHit, type HitStyle, type Intensity } from './game/hitsound';
-import { codeLabel, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
+import { codeLabel, dirOfCode, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
 import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, setScrollSpeed, SPEED, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
@@ -193,6 +193,7 @@ function setState(s: State): void {
   state = s;
   scene.releaseAll();
   document.body.classList.toggle('playing', s === 'stage' || s === 'calibrate');
+  document.body.classList.toggle('cutting', s === 'stage' && !!info && isSlash(info.mode));
   if (s !== 'stage') clearPause();
   pauseBtn.hidden = s !== 'stage';
   actions.hidden = s !== 'results';
@@ -254,8 +255,9 @@ function startStage(fromTau: number): void {
   info.difficulty = difficulty;
   // the 1-key mode has its own rhythm-first chart (older analysis results may lack it)
   const chart = isOneKey(mode) && analysis.oneKey ? analysis.oneKey[difficulty] : analysis.charts[difficulty];
-  info.notes = playNotes(chart, mode);
-  judge = new Judge(info.notes);
+  info.notes = playNotes(chart, mode, difficulty);
+  // mouse cuts are less precise than key presses: wider timing windows
+  judge = new Judge(info.notes, isSlash(mode) ? SLASH_WINDOW_SCALE : 1);
   popups = [];
   started = false;
   lastNow = -LEAD_IN;
@@ -417,6 +419,8 @@ const SLOT_NAMES: Record<Mode, string[]> = {
   line4v: ['1번 줄', '2번 줄', '3번 줄', '4번 줄'],
   drum2: ['왼손 탁 (높은 음)', '왼손 둥 (낮은 음)', '오른손 둥 (낮은 음)', '오른손 탁 (높은 음)'],
   path1: ['모든 노트'],
+  slash2: [], // mouse only
+  deck6: ['1번 레인', '2번 레인', '3번 레인', '4번 레인', '5번 레인', '6번 레인', '튕기기 (화살표 노트)'],
 };
 
 // key test: shows which slots are down right now, to check that the keyboard takes several keys at once
@@ -463,7 +467,9 @@ function renderKeysPanel(): void {
     row.append(name, btn);
     keysRows.append(row);
   }
-  $('keys-note').textContent = listenLane >= 0 ? 'Esc: 바꾸지 않고 취소' : '바꿀 줄을 누른 뒤 원하는 키를 누릅니다. 다른 줄과 겹치면 두 줄의 키가 서로 바뀝니다.';
+  $('keys-note').textContent = SLOT_LANE[mode].length === 0
+    ? '이 모드는 키 없이 마우스로만 플레이합니다.'
+    : listenLane >= 0 ? 'Esc: 바꾸지 않고 취소' : '바꿀 줄을 누른 뒤 원하는 키를 누릅니다. 다른 줄과 겹치면 두 줄의 키가 서로 바뀝니다.';
   renderKeysTest();
 }
 
@@ -539,7 +545,7 @@ window.addEventListener('keydown', (e) => {
     hit(lane, t, info.notes, info.mode);
     if (!started) return;
     const slot = slotOfCode(info.mode, e.code);
-    const ev = judge.press(lane, t);
+    const ev = judge.press(lane, t, dirOfCode(info.mode, e.code));
     if (ev) {
       if (ev.kind !== 'roll') popups.push(scene.makePopup(info, ev));
       lastBig = ev.note.big && !ev.kind ? { ev, slot } : null;
@@ -571,7 +577,7 @@ window.addEventListener('keyup', (e) => {
     if (lane < 0 || lanesDown(info.mode).has(lane)) return; // another key of this lane is still down
     scene.release(lane);
     if (!pause && started && judge && player) {
-      const ev = judge.release(lane, player.songTime(e.timeStamp) - offsetMs / 1000);
+      const ev = judge.release(lane, player.songTime(e.timeStamp) - offsetMs / 1000, lanesDown(info.mode));
       if (ev) popups.push(scene.makePopup(info, ev));
     }
   }
@@ -591,9 +597,73 @@ $('pause-quit').addEventListener('click', () => { clearPause(); player?.stop(); 
 
 window.addEventListener('pointerdown', () => { void player?.resume(); });
 
+// ---------- mouse cuts (리듬 닌자) ----------
+// Hold the button and swipe: every note the stroke crosses near its time is cut. The stroke has to be
+// fast (a swipe, not a drag) and run along the note's arrow (within 60 degrees); dots take any direction.
+let bladeOn = false;
+const SLASH_WINDOW_SCALE = 1.35;
+const DIR_ANGLE = [-Math.PI / 2, 0, Math.PI / 2, Math.PI];
+canvas.addEventListener('pointerdown', (e) => {
+  if (state !== 'stage' || !info || !isSlash(info.mode)) return;
+  bladeOn = true;
+  scene.blade = [{ x: e.offsetX, y: e.offsetY, at: e.timeStamp }];
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!bladeOn) return;
+  const prev = scene.blade[scene.blade.length - 1];
+  const cur = { x: e.offsetX, y: e.offsetY, at: e.timeStamp };
+  scene.blade.push(cur);
+  if (scene.blade.length > 40) scene.blade.splice(0, scene.blade.length - 40);
+  if (prev) cutAlong(prev, cur);
+});
+const endBlade = () => { bladeOn = false; };
+canvas.addEventListener('pointerup', endBlade);
+canvas.addEventListener('pointercancel', endBlade);
+
+function cutAlong(p0: { x: number; y: number; at: number }, p1: { x: number; y: number; at: number }): void {
+  if (!started || pause || !judge || !player || !info || !isSlash(info.mode)) return;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 3 || len / Math.max(1, p1.at - p0.at) < 0.35) return; // slower than 350 px/s is not a swipe
+  const t = player.songTime(p1.at) - offsetMs / 1000;
+  const win = 0.11 * SLASH_WINDOW_SCALE;
+  const ang = Math.atan2(dy, dx);
+  for (const n of judge.notes) {
+    if (n.judged) continue;
+    if (n.t - t > win) break;
+    if (t - n.t > win) continue;
+    const c = scene.slashCell(n.col, n.row);
+    // distance from the note centre to the stroke
+    const k = Math.max(0, Math.min(1, ((c.x - p0.x) * dx + (c.y - p0.y) * dy) / (len * len)));
+    if (Math.hypot(p0.x + dx * k - c.x, p0.y + dy * k - c.y) > c.size * 0.6) continue;
+    let wrong = false;
+    if (n.dir >= 0 && n.dir < 4) {
+      let d = Math.abs(ang - DIR_ANGLE[n.dir]) % (2 * Math.PI);
+      if (d > Math.PI) d = 2 * Math.PI - d;
+      wrong = d > Math.PI / 3;
+    }
+    const ev = judge.judgeNote(n, t, wrong);
+    popups.push(scene.makePopup(info, ev));
+    hit(n.lane, t, info.notes, info.mode);
+  }
+}
+
 // ---------- loop ----------
 
+let frameErrors = 0;
+/** One animation frame. A drawing error is logged but never stops the loop (the game would freeze). */
 function frame(): void {
+  try {
+    drawFrame();
+  } catch (err) {
+    if (frameErrors++ < 5) console.error(err);
+  }
+  requestAnimationFrame(frame);
+}
+
+function drawFrame(): void {
   const nowPerf = performance.now();
   const time = nowPerf / 1000;
   if (state === 'idle') scene.drawIdle(time, dragging, idleMessage, mode);
@@ -637,7 +707,6 @@ function frame(): void {
     }
     scene.drawCalibration(now, calib.clicks, calib.taps, calib.done, calib.result, CALIB_PRACTICE);
   }
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
@@ -647,7 +716,7 @@ function debugHooks() {
     get state() { return state; },
     get started() { return started; },
     get stageStartPerf() { return stageStart; },
-    get notes() { return info?.notes.map((n) => ({ t: n.t, end: n.end, lane: n.lane, kind: n.kind, big: n.big, judged: n.judged, tail: n.tail, rollHits: n.rollHits })) ?? []; },
+    get notes() { return info?.notes.map((n) => ({ t: n.t, end: n.end, lane: n.lane, kind: n.kind, big: n.big, judged: n.judged, tail: n.tail, rollHits: n.rollHits, w: n.w, dir: n.dir, flick: n.flick, wrongDir: !!n.wrongDir, col: n.col, row: n.row })) ?? []; },
     get mode() { return info?.mode; },
     songTime: () => player?.songTime() ?? 0,
     perfAtSongTime: (t: number) => {

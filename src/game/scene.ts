@@ -2,7 +2,7 @@ import type { AnalysisResult } from '../analysis/index';
 import type { Difficulty } from '../analysis/chart';
 import { laneLabels } from './keys';
 import { buildPath, type PathData } from './path';
-import { GRADE_LABEL, isDrum, isLineMode, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
+import { DIR_ANY, GRADE_LABEL, isDeck, isDrum, isLineMode, isSlash, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
 
 export const COLORS = {
   bg: '#06070d',
@@ -43,6 +43,8 @@ export function applyPalette(p: Palette): void {
 
 export function laneColors(mode: Mode): string[] {
   if (mode === 'drum2') return [LANE4[0], LANE4[2]];
+  if (mode === 'slash2') return [LANE4[2]];
+  if (mode === 'deck6') return [LANE4[2], LANE4[2], LANE4[2], LANE4[2], LANE4[2], LANE4[2], LANE4[3]];
   return isLineMode(mode) ? LANE4 : mode === 'orbit3' ? LANE3 : LANE1;
 }
 /** Roll color in the drum mode. */
@@ -56,7 +58,7 @@ export const REVEAL_END = REVEAL.morph[1];
 /** Time between the end of the morph and song time 0 (count-in). */
 export const LEAD_IN = 2.0;
 /** Seconds a note is visible before it is hit, at speed 1. */
-export const BASE_APPROACH: Record<Mode, number> = { orbit3: 1.35, orbit1: 1.35, line4v: 1.5, drum2: 1.9, path1: 1 };
+export const BASE_APPROACH: Record<Mode, number> = { orbit3: 1.35, orbit1: 1.35, line4v: 1.5, drum2: 1.9, path1: 1, slash2: 2.0, deck6: 1.6 };
 /** Current approach times: BASE_APPROACH divided by the scroll speed. */
 export const APPROACH: Record<Mode, number> = { ...BASE_APPROACH };
 /** Scroll speed range, adjustable in 0.1 steps. */
@@ -99,22 +101,22 @@ export class Scene {
   private freq = new Uint8Array(256);
   shape: NoteShape = 'orb';
   /** Key press state per lane for the lane glow: held now, and when it was last released (s). */
-  private held = [false, false, false, false];
-  private releasedAt = [-1e9, -1e9, -1e9, -1e9];
+  private held = [false, false, false, false, false, false, false, false];
+  private releasedAt = [-1e9, -1e9, -1e9, -1e9, -1e9, -1e9, -1e9, -1e9];
 
   press(lane: number): void {
-    if (lane >= 0 && lane < 4) this.held[lane] = true;
+    if (lane >= 0 && lane < 8) this.held[lane] = true;
   }
 
   release(lane: number): void {
-    if (lane >= 0 && lane < 4 && this.held[lane]) {
+    if (lane >= 0 && lane < 8 && this.held[lane]) {
       this.held[lane] = false;
       this.releasedAt[lane] = performance.now() / 1000;
     }
   }
 
   releaseAll(): void {
-    for (let l = 0; l < 4; l++) this.release(l);
+    for (let l = 0; l < 8; l++) this.release(l);
   }
 
   /** 1 while the lane's key is held, fading to 0 over 0.15 s after release. */
@@ -279,8 +281,9 @@ export class Scene {
     const g = this.g;
     const { cx, R } = this.orbitGeom();
     // the drum track sits where the text would be, so the text moves above it
-    const cy = isDrum(mode) || mode === 'path1' ? this.h * 0.3 : this.orbitGeom().cy;
-    const line = isLineMode(mode) || mode === 'path1';
+    const persp = isSlash(mode) || isDeck(mode);
+    const cy = isDrum(mode) || mode === 'path1' ? this.h * 0.3 : persp ? this.h * 0.22 : this.orbitGeom().cy;
+    const line = isLineMode(mode) || mode === 'path1' || persp;
     // a live preview of the selected mode, note shape and lane colors
     this.drawModePreview(time, mode);
     if (!line) {
@@ -334,6 +337,10 @@ export class Scene {
 
     if (mode === 'path1') {
       this.drawPathField(this.previewPath(), time % 120, 1);
+      return;
+    }
+    if (isSlash(mode) || isDeck(mode)) {
+      this.drawPerspectivePreview(time, mode);
       return;
     }
 
@@ -495,6 +502,10 @@ export class Scene {
       // the analysis strip is shown until halfway through the morph, then the path fades in
       if (m < 0.5) this.drawOrbitField(info, 0, now, pW, pN, pB, pT);
       else this.drawPathField(info, now, (m - 0.5) * 2, judge);
+    } else if (isSlash(mode) || isDeck(mode)) {
+      if (m < 0.5) this.drawOrbitField(info, 0, now, pW, pN, pB, pT);
+      else if (isSlash(mode)) this.drawSlashField(info, now, (m - 0.5) * 2);
+      else this.drawDeckField(info, now, (m - 0.5) * 2);
     } else if (isLineMode(mode)) {
       const g = this.g;
       g.save();
@@ -531,7 +542,7 @@ export class Scene {
       g.fillStyle = COLORS.text;
       g.textAlign = 'center';
       g.font = `700 ${Math.round(Math.min(this.w, this.h) * 0.09)}px ${SANS}`;
-      const y = mode === 'drum2' || mode === 'path1' ? this.h * 0.2 : mode === 'line4v' ? this.h * 0.4 : this.orbitGeom().cy + Math.min(this.w, this.h) * 0.03;
+      const y = mode === 'drum2' || mode === 'path1' || isSlash(mode) || isDeck(mode) ? this.h * 0.2 : mode === 'line4v' ? this.h * 0.4 : this.orbitGeom().cy + Math.min(this.w, this.h) * 0.03;
       g.fillText(String(n), this.w / 2, y);
       g.globalAlpha = 1;
     }
@@ -896,6 +907,9 @@ export class Scene {
 
   private roundRect(x: number, y: number, w: number, h: number, rad: number): void {
     const g = this.g;
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    rad = Math.max(0, Math.min(rad, w / 2, h / 2));
     g.beginPath();
     g.moveTo(x + rad, y);
     g.arcTo(x + w, y, x + w, y + h, rad);
@@ -1160,7 +1174,475 @@ export class Scene {
     }
   }
 
-  // --- path mode (궤도 잇기) ---
+  // --- 리듬 닌자 (cut mode) and 원근 6레인 (6-lane mode): perspective fields ---
+
+  private previews = new Map<Mode, PlayNote[]>();
+
+  /** Made-up notes for the idle preview of the two perspective modes. */
+  private previewNotes(mode: Mode): PlayNote[] {
+    const hit = this.previews.get(mode);
+    if (hit) return hit;
+    const notes: PlayNote[] = [];
+    const base = (t: number, lane: number): PlayNote => ({
+      t, end: t, lane, kind: 'tap', band: 1, big: false, judged: null, errMs: 0, judgedAt: 0, tail: null,
+      tailGrade: null, rel: false, dbl: false, rollHits: 0, sec: 0, w: 1, col: lane, cw: 1, row: -1, dir: -1, flick: false,
+    });
+    let seed = 5;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const dirs = [2, 2];
+    for (let t = 1; t < 200; t += 0.45) {
+      if (mode === 'slash2') {
+        const n = base(t, 0);
+        n.col = Math.floor(rnd() * 4);
+        n.row = Math.floor(rnd() * 3);
+        dirs[0] = [2, 3, 0, 1][dirs[0]];
+        n.dir = dirs[0];
+        notes.push(n);
+      } else {
+        const r = rnd();
+        const w = r < 0.15 ? 3 : r < 0.35 ? 2 : 1;
+        const col = Math.floor(rnd() * (7 - w));
+        const n = base(t, col);
+        n.w = w;
+        n.cw = w;
+        if (rnd() < 0.12) { n.kind = 'hold'; n.end = t + 0.9; t += 0.9; }
+        else if (rnd() < 0.12) { n.flick = true; n.lane = 6; n.w = 1; }
+        notes.push(n);
+      }
+    }
+    this.previews.set(mode, notes);
+    return notes;
+  }
+
+  /** Idle preview: notes count as hit when they arrive. */
+  private drawPerspectivePreview(time: number, mode: Mode): void {
+    const notes = this.previewNotes(mode);
+    const now = time % 180;
+    for (const n of notes) {
+      const done = n.t <= now;
+      n.judged = done ? 'perfect' : null;
+      n.judgedAt = n.t;
+      n.tail = n.kind === 'hold' ? (now < n.end && done ? 'holding' : done ? 'ok' : null) : null;
+    }
+    const src = { notes, mode };
+    if (mode === 'slash2') this.drawSlashField(src, now, 1);
+    else this.drawDeckField(src, now, 1);
+  }
+
+  /** Cut mode geometry: vanishing point, hit grid centre and cell size. */
+  private slashGeom() {
+    const C = Math.min(this.w * 0.11, this.h * 0.15, 130);
+    return { vx: this.w / 2, vy: this.h * 0.36, cx: this.w / 2, cy: this.h * 0.6, C };
+  }
+
+  /** Screen spot and size of a cut-mode note when it arrives (for the mouse cut). */
+  slashCell(col: number, row: number): { x: number; y: number; size: number } {
+    const G = this.slashGeom();
+    return { x: G.cx + (col - 1.5) * G.C, y: G.cy + (row - 1) * G.C, size: G.C * 0.78 };
+  }
+
+  /** Mouse blade trail (screen points with performance.now() times), drawn in the cut mode. */
+  blade: { x: number; y: number; at: number }[] = [];
+
+  private drawBlade(a: number): void {
+    const g = this.g;
+    const now = performance.now();
+    const pts = this.blade.filter((p) => now - p.at < 180);
+    if (pts.length < 2) return;
+    g.save();
+    g.lineCap = 'round';
+    g.shadowColor = '#ffffff';
+    g.shadowBlur = 12;
+    for (let i = 1; i < pts.length; i++) {
+      const age = (now - pts[i].at) / 180;
+      g.globalAlpha = a * (1 - age);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 2 + 7 * (1 - age) * (i / pts.length);
+      g.beginPath();
+      g.moveTo(pts[i - 1].x, pts[i - 1].y);
+      g.lineTo(pts[i].x, pts[i].y);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  private drawSlashField(src: { notes: PlayNote[]; mode: Mode }, now: number, a: number): void {
+    const g = this.g;
+    const G = this.slashGeom();
+    const A = APPROACH.slash2;
+    const K = 7; // how much smaller notes are at the far end
+    // colour by direction, so the arrows read at a glance
+    const dirColor = (d: number) => (d === DIR_ANY || d < 0 ? LANE4[1] : [LANE4[2], LANE4[3], LANE4[0], LANE4[3]][d]);
+    const cell = (col: number, row: number) => ({ x: G.cx + (col - 1.5) * G.C, y: G.cy + (row - 1) * G.C });
+    const proj = (p: { x: number; y: number }, s: number) => ({ x: G.vx + (p.x - G.vx) * s, y: G.vy + (p.y - G.vy) * s });
+
+    // tunnel lines toward the vanishing point and the hit grid
+    g.globalAlpha = 0.25 * a;
+    g.strokeStyle = COLORS.ring;
+    g.lineWidth = 1;
+    const corners = [cell(-0.5, -0.5), cell(3.5, -0.5)]; // upper corners only, so no line crosses the grid
+    for (const c of corners) {
+      g.beginPath();
+      g.moveTo(c.x, c.y);
+      g.lineTo(G.vx + (c.x - G.vx) * 0.12, G.vy + (c.y - G.vy) * 0.12);
+      g.stroke();
+    }
+    g.globalAlpha = 0.4 * a;
+    g.strokeStyle = COLORS.ring;
+    g.lineWidth = 2;
+    const tl = cell(-0.5, -0.5);
+    this.roundRect(tl.x + 3, tl.y + 3, G.C * 4 - 6, G.C * 3 - 6, 14);
+    g.stroke();
+
+    // targets: where each coming note will arrive. An outline shrinks onto the cell as the note comes
+    // in and meets it exactly on time; while a cut counts, the cell lights up.
+    const list = src.notes;
+    const cutWin = 0.15; // the mouse-cut window (110 ms x 1.35)
+    for (const n of list) {
+      const dt = n.t - now;
+      if (dt > A * 0.75 || dt < -cutWin || n.judged) continue;
+      const c = cell(n.col, n.row);
+      const base = G.C * 0.78;
+      const col = dirColor(n.dir);
+      if (Math.abs(dt) <= cutWin) {
+        const k = 1 - Math.abs(dt) / cutWin;
+        g.globalAlpha = a * (0.25 + 0.45 * k);
+        g.fillStyle = col;
+        this.roundRect(c.x - base / 2 - 6, c.y - base / 2 - 6, base + 12, base + 12, 14);
+        g.fill();
+      }
+      if (dt >= 0) {
+        const q = dt / (A * 0.75); // 1 = far away, 0 = now
+        const size = base * (1 + 1.4 * q);
+        g.globalAlpha = a * (1 - q) * 0.9;
+        g.strokeStyle = col;
+        g.lineWidth = 2 + 2 * (1 - q);
+        this.roundRect(c.x - size / 2, c.y - size / 2, size, size, 12);
+        g.stroke();
+      }
+    }
+
+    // notes, far to near: dim while far, full brightness when they arrive
+    for (let i = list.length - 1; i >= 0; i--) {
+      const n = list[i];
+      const dt = n.t - now;
+      if (dt > A || dt < -0.15) continue; // gone once its cut window has closed
+      if (n.judged) continue; // cut (or missed): only the effect is drawn
+      const u = Math.max(-0.08, dt / A); // passed notes grow a little more, never past the camera
+      const s = 1 / (1 + u * K);
+      const p = proj(cell(n.col, n.row), s);
+      const size = G.C * 0.78 * s;
+      g.globalAlpha = a * Math.min(1, (1 - u) * 3) * (n.judged === 'miss' || dt < -0.15 ? 0.35 : 0.45 + 0.55 * (1 - Math.max(0, u)));
+      g.save();
+      g.translate(p.x, p.y);
+      g.fillStyle = dirColor(n.dir);
+      g.shadowColor = dirColor(n.dir);
+      g.shadowBlur = 12 * s;
+      this.roundRect(-size / 2, -size / 2, size, size, size * 0.18);
+      g.fill();
+      g.shadowBlur = 0;
+      g.fillStyle = 'rgba(6,7,13,0.88)';
+      if (n.dir === DIR_ANY || n.dir < 0) {
+        g.beginPath();
+        g.arc(0, 0, size * 0.16, 0, Math.PI * 2);
+        g.fill();
+      } else {
+        // chevron pointing the way to cut
+        g.rotate([-Math.PI / 2, 0, Math.PI / 2, Math.PI][n.dir]);
+        g.beginPath();
+        g.moveTo(size * 0.32, 0);
+        g.lineTo(-size * 0.12, -size * 0.32);
+        g.lineTo(-size * 0.12, size * 0.32);
+        g.closePath();
+        g.fill();
+      }
+      g.restore();
+    }
+
+    // hit effects: a cut line through the note and a ring; a red cross for misses
+    for (const n of list) {
+      if (!n.judged) continue;
+      const age = now - n.judgedAt;
+      if (age < 0 || age > 0.4) continue;
+      const q = age / 0.4;
+      const p = cell(n.col, n.row);
+      g.globalAlpha = a * (1 - q);
+      if (n.judged === 'miss') {
+        g.strokeStyle = COLORS.grade.miss;
+        g.lineWidth = 3;
+        const r = G.C * 0.25;
+        g.beginPath();
+        g.moveTo(p.x - r, p.y - r); g.lineTo(p.x + r, p.y + r);
+        g.moveTo(p.x + r, p.y - r); g.lineTo(p.x - r, p.y + r);
+        g.stroke();
+        continue;
+      }
+      const ang = n.dir >= 0 && n.dir !== DIR_ANY ? [-Math.PI / 2, 0, Math.PI / 2, Math.PI][n.dir] : -Math.PI / 4;
+      const L = G.C * (0.5 + 0.4 * q);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 4 * (1 - q) + 1;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(p.x - Math.cos(ang) * L, p.y - Math.sin(ang) * L);
+      g.lineTo(p.x + Math.cos(ang) * L, p.y + Math.sin(ang) * L);
+      g.stroke();
+      g.lineCap = 'butt';
+      // the two halves fly apart, across the cut
+      const nx = -Math.sin(ang);
+      const ny = Math.cos(ang);
+      const off = G.C * 0.35 * q;
+      g.fillStyle = dirColor(n.dir);
+      for (const side of [-1, 1]) {
+        g.save();
+        g.translate(p.x + nx * off * side, p.y + ny * off * side);
+        g.rotate(ang);
+        g.fillRect(-G.C * 0.3, side < 0 ? -G.C * 0.3 : 0, G.C * 0.6, G.C * 0.3);
+        g.restore();
+      }
+      g.strokeStyle = COLORS.grade[n.judged];
+      g.lineWidth = 2;
+      g.beginPath();
+      g.arc(p.x, p.y, G.C * (0.4 + 0.5 * q), 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+
+    this.drawBlade(a);
+
+    // hint under the grid
+    g.fillStyle = COLORS.dim;
+    g.font = `600 13px ${SANS}`;
+    g.textAlign = 'center';
+    g.globalAlpha = a;
+    g.fillText('마우스 버튼을 누른 채, 노트가 도착할 때 화살표 방향으로 그어 베세요', G.cx, cell(0, 2.5).y + 24);
+    g.globalAlpha = 1;
+  }
+
+  /**
+   * 6-lane geometry: a tall track that is widest at the hit bar near the bottom and runs to a point
+   * near the top of the screen.
+   */
+  private deckGeom() {
+    const Wn = Math.min(this.w * 0.86, 1200);
+    return { cx: this.w / 2, hy: this.h * 0.8, vy: this.h * 0.02, Wn };
+  }
+
+  private drawDeckField(src: { notes: PlayNote[]; mode: Mode }, now: number, a: number): void {
+    const g = this.g;
+    const D = this.deckGeom();
+    const A = APPROACH.deck6;
+    const K = 3.2;
+    const sOf = (u: number) => 1 / (1 + Math.max(-0.12, u) * K);
+    const yOf = (s: number) => D.vy + (D.hy - D.vy) * s;
+    const xOf = (f: number, s: number) => D.cx + (f / 6 - 0.5) * D.Wn * s;
+    const quad = (f0: number, f1: number, s0: number, s1: number) => {
+      g.beginPath();
+      g.moveTo(xOf(f0, s0), yOf(s0));
+      g.lineTo(xOf(f1, s0), yOf(s0));
+      g.lineTo(xOf(f1, s1), yOf(s1));
+      g.lineTo(xOf(f0, s1), yOf(s1));
+      g.closePath();
+    };
+    const sFar = sOf(1);
+    const sBelow = 1.12; // the track runs a little past the hit bar
+    const accent = LANE4[3];
+    const accent2 = LANE4[2];
+
+    // track: dark glass with a soft glow toward the bottom
+    g.globalAlpha = a;
+    const bg = g.createLinearGradient(0, yOf(sFar), 0, yOf(sBelow));
+    bg.addColorStop(0, 'rgba(255,255,255,0.01)');
+    bg.addColorStop(1, 'rgba(255,255,255,0.07)');
+    g.fillStyle = bg;
+    quad(0, 6, sBelow, sFar);
+    g.fill();
+    // lane lines (thin) and the two outer edges (bright)
+    for (let l = 0; l <= 6; l++) {
+      const edge = l === 0 || l === 6;
+      g.strokeStyle = edge ? 'rgba(255,255,255,0.75)' : 'rgba(223,230,255,0.16)';
+      g.lineWidth = edge ? 2 : 1;
+      g.beginPath();
+      g.moveTo(xOf(l, sBelow), yOf(sBelow));
+      g.lineTo(xOf(l, sFar), yOf(sFar));
+      g.stroke();
+    }
+    // pressed lanes: a column of light from the hit bar up the lane
+    for (let l = 0; l < 6; l++) {
+      const k = this.glow(l);
+      if (k <= 0) continue;
+      const grd = g.createLinearGradient(0, yOf(1), 0, yOf(0.45));
+      grd.addColorStop(0, accent2);
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd;
+      g.globalAlpha = 0.4 * k * a;
+      quad(l, l + 1, 1, 0.45);
+      g.fill();
+    }
+    // hit bar: a rounded frame across the track, glowing; brighter while the flick key is held
+    const kf = this.glow(6);
+    const barH = Math.max(18, this.h * 0.055);
+    const x0 = xOf(0, 1) - 8;
+    const x1 = xOf(6, 1) + 8;
+    const yb = yOf(1);
+    g.globalAlpha = a;
+    g.fillStyle = 'rgba(6,7,13,0.72)';
+    this.roundRect(x0, yb - barH / 2, x1 - x0, barH, 10);
+    g.fill();
+    const edge = g.createLinearGradient(x0, 0, x1, 0);
+    edge.addColorStop(0, accent);
+    edge.addColorStop(0.5, '#ffffff');
+    edge.addColorStop(1, accent2);
+    g.strokeStyle = edge;
+    g.lineWidth = 3 + kf * 3;
+    g.shadowColor = kf > 0 ? accent : accent2;
+    g.shadowBlur = 16 + kf * 14;
+    this.roundRect(x0, yb - barH / 2, x1 - x0, barH, 10);
+    g.stroke();
+    g.shadowBlur = 0;
+    g.strokeStyle = 'rgba(223,230,255,0.25)';
+    g.lineWidth = 1;
+    for (let l = 1; l < 6; l++) {
+      g.beginPath();
+      g.moveTo(xOf(l, 1), yb - barH / 2 + 3);
+      g.lineTo(xOf(l, 1), yb + barH / 2 - 3);
+      g.stroke();
+    }
+
+    // notes, far to near: light bars with bright ends
+    const tint = (n: PlayNote) => (n.flick ? accent : n.kind === 'hold' ? LANE4[0] : n.cw >= 2 ? LANE4[1] : accent2);
+    const list = src.notes;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const n = list[i];
+      const dt = n.t - now;
+      if (dt > A) continue;
+      const holding = n.tail === 'holding';
+      const gone = n.kind === 'hold' ? n.tail === 'ok' : n.judged !== null && n.judged !== 'miss';
+      if (gone) continue;
+      if (dt < -0.25 && !holding) continue;
+      const u0 = Math.max(holding ? 0 : -0.12, dt / A);
+      const s0 = sOf(u0);
+      const f0 = n.col + 0.08;
+      const f1 = n.col + n.cw - 0.08;
+      const dim = n.judged === 'miss' || n.tail === 'broken';
+      const col = tint(n);
+      if (n.kind === 'hold') {
+        const s1 = sOf(Math.min(1, (n.end - now) / A));
+        if (s1 < s0) {
+          const body = g.createLinearGradient(0, yOf(s0), 0, yOf(s1));
+          body.addColorStop(0, col);
+          body.addColorStop(1, 'rgba(0,0,0,0)');
+          g.globalAlpha = a * (dim ? 0.2 : holding ? 0.65 : 0.42);
+          g.fillStyle = body;
+          quad(f0 + 0.15, f1 - 0.15, s0, s1);
+          g.fill();
+        }
+      }
+      const th = Math.max(4, barH * 0.42 * s0); // bar thickness on screen
+      const y = yOf(s0);
+      const xa = xOf(f0, s0);
+      const xb = xOf(f1, s0);
+      g.globalAlpha = a * Math.min(1, (1 - u0) * 3) * (dim ? 0.3 : 1);
+      g.shadowColor = col;
+      g.shadowBlur = 14 * s0;
+      g.fillStyle = '#f4f6ff';
+      this.roundRect(xa, y - th / 2, xb - xa, th, th / 2);
+      g.fill();
+      g.shadowBlur = 0;
+      g.fillStyle = col;
+      this.roundRect(xa + th * 0.4, y - th * 0.22, xb - xa - th * 0.8, th * 0.44, th * 0.22);
+      g.fill();
+      // wide notes: one segment per key; segments already pressed light up
+      if (n.w > 1 && !n.flick) {
+        for (let l = 1; l < n.cw; l++) {
+          const xs = xOf(n.col + l, s0);
+          g.fillStyle = 'rgba(6,7,13,0.85)';
+          g.fillRect(xs - 2, y - th / 2, 4, th);
+        }
+        for (const pl of n.pressed ?? []) {
+          g.fillStyle = 'rgba(255,255,255,0.9)';
+          g.fillRect(xOf(pl + 0.1, s0), y - th * 0.3, xOf(pl + 0.9, s0) - xOf(pl + 0.1, s0), th * 0.6);
+        }
+      }
+      // bright end caps
+      g.fillStyle = '#ffffff';
+      for (const x of [xa + th * 0.5, xb - th * 0.5]) {
+        g.beginPath();
+        g.arc(x, y, th * 0.42, 0, Math.PI * 2);
+        g.fill();
+      }
+      if (n.flick) {
+        // arrow standing on the note: hit with the flick key
+        const mx = (xa + xb) / 2;
+        const r = Math.max(6, 30 * s0);
+        g.fillStyle = accent;
+        g.beginPath();
+        g.moveTo(mx, y - th / 2 - r * 1.6);
+        g.lineTo(mx - r, y - th / 2 - r * 0.3);
+        g.lineTo(mx + r, y - th / 2 - r * 0.3);
+        g.closePath();
+        g.fill();
+      }
+    }
+
+    // hit effects: a beam of light up the lane, a flash on the bar and sparkles
+    for (const n of list) {
+      if (!n.judged) continue;
+      const age = now - n.judgedAt;
+      if (age < 0 || age > 0.45) continue;
+      const q = age / 0.45;
+      const mx = xOf(n.col + n.cw / 2, 1);
+      const wpx = (D.Wn / 6) * n.cw;
+      if (n.judged === 'miss') {
+        g.globalAlpha = a * (1 - q) * 0.6;
+        g.fillStyle = COLORS.grade.miss;
+        g.fillRect(mx - wpx / 2, yb - barH / 2, wpx, barH);
+        continue;
+      }
+      const beam = g.createLinearGradient(0, yb, 0, yb - this.h * 0.45);
+      beam.addColorStop(0, COLORS.grade[n.judged]);
+      beam.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalAlpha = a * (1 - q) * 0.55;
+      g.fillStyle = beam;
+      g.fillRect(mx - wpx * (0.5 - 0.15 * q), yb - this.h * 0.45, wpx * (1 - 0.3 * q), this.h * 0.45);
+      g.globalAlpha = a * (1 - q);
+      g.fillStyle = '#ffffff';
+      this.roundRect(mx - wpx / 2, yb - barH / 2, wpx, barH, 8);
+      g.globalAlpha = a * (1 - q) * 0.5;
+      g.fill();
+      // sparkles: small four-point stars flying up and out (fixed per note)
+      g.globalAlpha = a * (1 - q);
+      g.fillStyle = '#ffffff';
+      let seed = Math.floor(n.t * 1000) + 7;
+      const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      for (let p = 0; p < 9; p++) {
+        const ang = -Math.PI / 2 + (rnd() - 0.5) * 2.4;
+        const dist = (40 + rnd() * 110) * q;
+        const sx = mx + (rnd() - 0.5) * wpx + Math.cos(ang) * dist;
+        const sy = yb + Math.sin(ang) * dist;
+        const r = (3 + rnd() * 5) * (1 - q * 0.6);
+        g.beginPath();
+        g.moveTo(sx, sy - r); g.lineTo(sx + r * 0.3, sy - r * 0.3); g.lineTo(sx + r, sy);
+        g.lineTo(sx + r * 0.3, sy + r * 0.3); g.lineTo(sx, sy + r); g.lineTo(sx - r * 0.3, sy + r * 0.3);
+        g.lineTo(sx - r, sy); g.lineTo(sx - r * 0.3, sy - r * 0.3);
+        g.closePath();
+        g.fill();
+      }
+    }
+    g.globalAlpha = 1;
+
+    // key labels under the bar
+    const labels = laneLabels('deck6');
+    g.globalAlpha = a * 0.8;
+    g.fillStyle = COLORS.dim;
+    g.font = `600 14px ${MONO}`;
+    g.textAlign = 'center';
+    for (let l = 0; l < 6; l++) g.fillText(labels[l], xOf(l + 0.5, 1), yb + barH / 2 + 20);
+    g.fillStyle = accent;
+    g.fillText(`▲ ${labels[6]}`, D.cx, yb + barH / 2 + 40);
+    g.globalAlpha = 1;
+  }
+
+  // --- path mode (박자 징검다리) ---
 
   private pathCache: { key: PlayNote[]; data: PathData } | null = null;
   private preview: PathSource | null = null;
@@ -1186,7 +1668,7 @@ export class Scene {
     for (let sec = 0; t < 130; sec++) {
       for (const gp of pats[sec % 3]) {
         t += gp * 0.5;
-        notes.push({ t, end: t, lane: 0, kind: 'tap', band: 1, big: false, judged: null, errMs: 0, judgedAt: 0, tail: null, tailGrade: null, rel: false, dbl: false, rollHits: 0, sec });
+        notes.push({ t, end: t, lane: 0, kind: 'tap', band: 1, big: false, judged: null, errMs: 0, judgedAt: 0, tail: null, tailGrade: null, rel: false, dbl: false, rollHits: 0, sec, w: 1, col: 0, cw: 1, row: -1, dir: -1, flick: false });
       }
     }
     this.preview = { notes, an: { bpm: 120 } };
@@ -1486,7 +1968,24 @@ export class Scene {
     // combo + accuracy
     if (!showCombo) {
       // count-in digit is drawn in this spot
-    } else if (isLineMode(info.mode) || info.mode === 'path1') {
+    } else if (isDeck(info.mode)) {
+      // big combo number at the right of the track
+      const x = this.w * 0.9;
+      const y = this.h * 0.42;
+      g.textAlign = 'center';
+      g.fillStyle = LANE4[2];
+      g.font = `700 16px ${SANS}`;
+      g.fillText('COMBO', x, y - Math.min(70, this.h * 0.09));
+      g.fillStyle = COLORS.text;
+      g.shadowColor = LANE4[3];
+      g.shadowBlur = 18;
+      g.font = `800 ${Math.round(Math.min(96, this.h * 0.12))}px ${SANS}`;
+      g.fillText(`${judge.combo}`, x, y);
+      g.shadowBlur = 0;
+      g.fillStyle = COLORS.dim;
+      g.font = `13px ${SANS}`;
+      g.fillText(`정확도 ${(sum.accuracy * 100).toFixed(1)}%`, x, y + 24);
+    } else if (isLineMode(info.mode) || info.mode === 'path1' || isSlash(info.mode)) {
       g.textAlign = 'right';
       g.fillStyle = COLORS.text;
       g.font = `700 34px ${MONO}`;
@@ -1548,6 +2047,8 @@ export class Scene {
 
   popupPos(info: SongInfo, ev: HitEvent): [number, number] {
     if (info.mode === 'path1') return [this.w / 2, this.h * 0.3];
+    if (isSlash(info.mode)) return [this.w / 2, this.slashGeom().cy - this.slashGeom().C * 1.9];
+    if (isDeck(info.mode)) return [this.w / 2, this.deckGeom().hy - this.h * 0.2];
     if (isLineMode(info.mode)) {
       const L = this.lineGeom(info.mode);
       if (isDrum(info.mode)) return [L.hitX + L.laneH * 0.6, L.top - 70];
@@ -1560,6 +2061,7 @@ export class Scene {
 
   makePopup(info: SongInfo, ev: HitEvent): Popup {
     const [x, y] = this.popupPos(info, ev);
+    if (ev.note.wrongDir && !ev.kind) return { text: 'MISS', sub: '방향이 달라요', color: COLORS.grade.miss, x, y, born: ev.at };
     if (ev.kind === 'tail') {
       if (ev.note.rel) {
         const sub = ev.grade === 'miss' ? (ev.errMs < 0 ? '일찍 뗌' : '늦게 뗌') : `떼기 ${ev.errMs >= 0 ? '+' : ''}${ev.errMs.toFixed(0)}ms`;

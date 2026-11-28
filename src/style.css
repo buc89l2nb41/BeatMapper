@@ -97,3 +97,4 @@ input.vol-music, input.vol-sfx { width: 80px; vertical-align: middle; accent-col
   background: rgba(14, 17, 30, 0.88); border: 1px solid var(--line); font: 700 18px ui-monospace, monospace;
   pointer-events: none; z-index: 7;
 }
+body.cutting #stage { cursor: crosshair; }
