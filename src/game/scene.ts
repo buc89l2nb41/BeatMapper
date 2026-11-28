@@ -1,7 +1,7 @@
 import type { AnalysisResult } from '../analysis/index';
 import type { Difficulty } from '../analysis/chart';
 import { laneLabels } from './keys';
-import { buildPath, type PathData } from './path';
+import { buildPath, TILES_AHEAD, TILES_BEHIND, type PathData } from './path';
 import { DIR_ANY, GRADE_LABEL, isDeck, isDrum, isLineMode, isSlash, MODE_LABEL, MODE_LANES, WINDOWS_MS, type Grade, type HitEvent, type Judge, type Mode, type PlayNote } from './judge';
 
 export const COLORS = {
@@ -1657,7 +1657,7 @@ export class Scene {
   /** Practice pattern for the idle preview (120 BPM): straights, 8ths, 16ths, triplets, a rest. */
   private previewPath(): PathSource {
     if (this.preview) return this.preview;
-    // sections take turns: mixed (x1), dense 16ths (x2), sparse (x1/2)
+    // sections take turns: mixed, dense 16ths, sparse
     const pats = [
       [1, 1, 0.5, 0.5, 1, 0.5, 0.5, 0.5, 0.5, 1, 2 / 3, 2 / 3, 2 / 3, 1, 0.5, 1],
       [0.25, 0.25, 0.5, 0.25, 0.25, 0.25, 0.25, 0.5, 0.25, 0.25, 0.5, 0.25, 0.25, 0.25, 0.25, 0.5],
@@ -1703,10 +1703,13 @@ export class Scene {
     const cy = this.h * 0.58;
     const S = (p: { x: number; y: number }): [number, number] => [cx + (p.x - cam.x) * D, cy + (p.y - cam.y) * D];
     const inView = ([x, y]: [number, number]) => x > -60 && x < this.w + 60 && y > -60 && y < this.h + 60;
-    const first = Math.max(0, st.pivot - 4);
-    const last = Math.min(P.tiles.length - 1, st.pivot + 60);
-    /** Tiles further ahead fade out. */
-    const fade = (i: number) => Math.max(0.15, Math.min(1, 1 - (i - st.pivot - 20) / 50));
+    const first = Math.max(0, st.pivot - TILES_BEHIND);
+    const last = Math.min(P.tiles.length - 1, st.pivot + TILES_AHEAD);
+    /** Tiles far ahead fade in; passed tiles fade out over the next few steps and are then gone. */
+    const fade = (i: number) => {
+      if (i < st.pivot) return Math.max(0, 1 - (st.pivot - i - 1 + (st.mid ? 0 : prog)) / TILES_BEHIND) * 0.7;
+      return Math.max(0.15, Math.min(1, 1 - (i - st.pivot - TILES_AHEAD * 0.55) / (TILES_AHEAD * 0.5)));
+    };
     const noteDone = (idx: number) => idx >= 0 && src.notes[idx].judged !== null;
 
     // tiles: each is a thick bent piece from the midpoint with the previous tile, through its centre, to
@@ -1766,21 +1769,17 @@ export class Scene {
     g.globalAlpha = 1;
     const tileR = tileW * 0.5;
 
-    // change marks, on the tile where the change starts: reversal arrow, rabbit (faster), turtle (slower)
+    // reversal marks, on the tile where the circling direction changes
     for (let j = Math.max(0, k - 4); j < P.steps.length; j++) {
       const s = P.steps[j];
       if (s.pivot > last) break;
-      if (s.pivot < first || (!s.reverse && s.speedMark === 1)) continue;
+      if (s.pivot < first || !s.reverse) continue;
       const [ix, iy] = S(P.tiles[s.pivot]);
       if (!inView([ix, iy])) continue;
-      const both = s.reverse && s.speedMark !== 1;
-      const r = tileW * (both ? 0.3 : 0.38);
       g.globalAlpha = a * fade(s.pivot) * (s.pivot < st.pivot ? 0.35 : 1);
       g.strokeStyle = 'rgba(6,7,13,0.9)';
       g.fillStyle = 'rgba(6,7,13,0.9)';
-      if (s.reverse) this.reverseIcon(both ? ix - r * 1.1 : ix, iy, r, Math.sign(s.sweep) || 1);
-      if (s.speedMark > 1) this.rabbitIcon(both ? ix + r * 1.1 : ix, iy, r);
-      else if (s.speedMark < 1) this.turtleIcon(both ? ix + r * 1.1 : ix, iy, r);
+      this.reverseIcon(ix, iy, tileW * 0.38, Math.sign(s.sweep) || 1);
     }
     g.globalAlpha = 1;
 
@@ -1909,33 +1908,6 @@ export class Scene {
     g.closePath();
     g.fill();
     g.lineCap = 'butt';
-  }
-
-  /** Rabbit (turning faster from this tile on): round head with two tall ears. */
-  private rabbitIcon(x: number, y: number, r: number): void {
-    const g = this.g;
-    g.beginPath();
-    g.arc(x, y + r * 0.35, r * 0.45, 0, Math.PI * 2);
-    g.fill();
-    for (const side of [-1, 1]) {
-      g.beginPath();
-      g.ellipse(x + side * r * 0.22, y - r * 0.4, r * 0.14, r * 0.5, side * 0.18, 0, Math.PI * 2);
-      g.fill();
-    }
-  }
-
-  /** Turtle (turning slower from this tile on): domed shell, head and feet. */
-  private turtleIcon(x: number, y: number, r: number): void {
-    const g = this.g;
-    g.beginPath();
-    g.ellipse(x - r * 0.1, y + r * 0.1, r * 0.62, r * 0.48, 0, Math.PI, 0);
-    g.closePath();
-    g.fill();
-    g.beginPath();
-    g.arc(x + r * 0.68, y, r * 0.2, 0, Math.PI * 2);
-    g.fill();
-    g.fillRect(x - r * 0.55, y + r * 0.1, r * 0.22, r * 0.28);
-    g.fillRect(x + r * 0.15, y + r * 0.1, r * 0.22, r * 0.28);
   }
 
   /** Position of song time tt on the path of a note in `lane` (orbit modes, play layout). */

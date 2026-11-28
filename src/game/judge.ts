@@ -276,8 +276,46 @@ function deckNotes(notes: Note[]): PlayNote[] {
   return out;
 }
 
-export function playNotes(notes: Note[], mode: Mode, difficulty?: string): PlayNote[] {
+/** Path mode: shortest gap kept between notes, in beats (strongest notes are kept first). */
+const PATH_GAP: Record<string, number> = { easy: 1, normal: 0.5, hard: 0.25 };
+/**
+ * Path mode: most short gaps (under 3/4 beat) in a row. A run of right-angle bends curls into a square
+ * and needs a reversal, so runs stay short below hard.
+ */
+const PATH_RUN: Record<string, number> = { easy: 0, normal: 2, hard: 4 };
+
+/** Path mode: thins the chart so every step is a turn the player can read in time. */
+function pathThin(notes: Note[], difficulty: string, beat: number): Note[] {
+  const minGap = (PATH_GAP[difficulty] ?? 0.5) * beat * 0.9;
+  const maxRun = PATH_RUN[difficulty] ?? 2;
+  const short = beat * 0.75;
+  const kept: Note[] = []; // sorted by time
+  for (const n of [...notes].sort((a, b) => b.strength - a.strength)) {
+    let at = 0;
+    while (at < kept.length && kept[at].t < n.t) at++;
+    const prev = kept[at - 1];
+    const next = kept[at];
+    if ((prev && n.t - prev.t < minGap) || (next && next.t - n.t < minGap)) continue;
+    // length of the run of short gaps this note would sit in
+    let run = 0;
+    if (prev && n.t - prev.t < short) {
+      run++;
+      for (let k = at - 1; k > 0 && kept[k].t - kept[k - 1].t < short; k--) run++;
+    }
+    if (next && next.t - n.t < short) {
+      run++;
+      for (let k = at; k + 1 < kept.length && kept[k + 1].t - kept[k].t < short; k++) run++;
+    }
+    if (run > maxRun) continue;
+    kept.splice(at, 0, n);
+  }
+  return kept;
+}
+
+/** `beat` (seconds per beat) is used by the path mode to thin the chart by difficulty. */
+export function playNotes(notes: Note[], mode: Mode, difficulty?: string, beat = 0.5): PlayNote[] {
   if (mode === 'slash2') return slashNotes(notes, difficulty);
+  if (mode === 'path1') notes = pathThin(notes, difficulty ?? 'normal', beat);
   if (mode === 'deck6') return deckNotes(notes);
   const sorted = [...notes].sort((a, b) => a.t - b.t);
   const out: PlayNote[] = [];

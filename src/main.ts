@@ -4,6 +4,7 @@ import { CALIB_PRACTICE, calibrationTimes, clickTrack, SongPlayer } from './game
 import { isOneKey, isSlash, Judge, MODE_LABEL, MODES, playNotes, SLOT_LANE, type HitEvent, type Mode } from './game/judge';
 import { HIT_STYLES, HitSounds, intensityCurve, playHit, type HitStyle, type Intensity } from './game/hitsound';
 import { codeLabel, dirOfCode, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
+import { buildPath } from './game/path';
 import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, setScrollSpeed, SPEED, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
@@ -255,7 +256,7 @@ function startStage(fromTau: number): void {
   info.difficulty = difficulty;
   // the 1-key mode has its own rhythm-first chart (older analysis results may lack it)
   const chart = isOneKey(mode) && analysis.oneKey ? analysis.oneKey[difficulty] : analysis.charts[difficulty];
-  info.notes = playNotes(chart, mode, difficulty);
+  info.notes = playNotes(chart, mode, difficulty, 60 / Math.max(40, analysis.bpm || 120));
   // mouse cuts are less precise than key presses: wider timing windows
   judge = new Judge(info.notes, isSlash(mode) ? SLASH_WINDOW_SCALE : 1);
   popups = [];
@@ -726,6 +727,8 @@ function debugHooks() {
       return probe + (t - p.songTime(probe)) * 1000;
     },
     summary: () => judge?.summary(),
+    /** Path-mode layout for the current chart (bend angles, marks), for checking the generator. */
+    path: (build = buildPath) => info && analysis && build(info.notes, analysis.beats ?? [], analysis.bpm),
     analysis: () => analysis && { bpm: analysis.bpm, onsets: analysis.onsets.length, beats: analysis.beats.length, timings: analysis.timings, duration: analysis.duration },
   };
 }

@@ -4,15 +4,12 @@ import type { PlayNote } from './judge';
  * Path for the "박자 징검다리" mode.
  *
  * Two markers take turns: one rests on a tile (the pivot) while the other circles it. A press on the
- * beat moves the pivot onto the tile under the circling marker, and the markers swap. At normal speed
- * the circling marker turns half a circle per beat, so the bend between tiles shows the rhythm:
- * 1 beat = straight on, 1/2 beat = 90 degrees, 1/4 = 45, 1/3 = 60, 2/3 = 120 (gaps snap to the nearest
- * 16th or triplet).
+ * beat moves the pivot onto the tile under the circling marker, and the markers swap. The circling
+ * marker turns at one speed for the whole song (half a circle per beat), so the angle the next tile sits
+ * at is the time to it, and the layout alone shows the rhythm: 1 beat = straight on, 1/2 beat = 90
+ * degrees, 1 1/2 beats = 270 degrees (the bend the other way), 1/4 = 45, 1/3 = 60, 2/3 = 120 (gaps snap
+ * to the nearest 16th or triplet). The same shape always means the same time.
  *
- * - Speed marks: a tile with a rabbit makes the marker turn faster from there on, a turtle slower (from
- *   half to four times normal speed). The builder picks a speed for each stretch of the song so that its
- *   most common gap is drawn as a straight line: a run of 8ths after a rabbit is a straight line, not a
- *   zigzag. Speed changes only where that clearly pays off, so the marks stay rare.
  * - Reversals: a tile with a reversal mark makes the marker circle the other way from there on. They are
  *   used only where the path would otherwise run into itself (the builder looks ahead, backs up and
  *   prefers open space to need as few as possible).
@@ -21,8 +18,8 @@ import type { PlayNote } from './judge';
  * - Long rests: each full extra turn of the marker is shown as a ring on the tile it circles, and the
  *   bend shows the remainder. A rest that cannot be shown that way is drawn straight and the marker
  *   turns more slowly to it.
- * - Only tiles that can be on screen together must not overlap; the path may cross its own stretch
- *   from long ago, which has already disappeared.
+ * - Only tiles that can be on screen together must not overlap: passed tiles fade out a few tiles behind
+ *   the marker, so the path may cross its own stretch from earlier, which has already disappeared.
  */
 export interface PathTile {
   x: number;
@@ -50,8 +47,6 @@ export interface PathStep {
   slow: boolean;
   /** The circling direction reverses at this step's pivot (reversal mark there). */
   reverse: boolean;
-  /** Speed change at this step's pivot: 2 = faster (rabbit), 0.5 = slower (turtle), 1 = none. */
-  speedMark: number;
 }
 
 export interface PathData {
@@ -59,23 +54,22 @@ export interface PathData {
   steps: PathStep[];
   /** Seconds per beat near the start (for circling before the first note). */
   beat: number;
-  /** Turning speed before the first note (1 = half a turn per beat). */
+  /** Turning speed (1 = half a turn per beat; the same in every song). */
   speed0: number;
   /** Notes turned into spin marks because no tile could be placed. */
   forced: number;
   reversals: number;
-  speedChanges: number;
 }
 
 const MIN_DIST = 0.7; // tiles closer than this overlap (a 45-degree bend puts tiles 0.77 apart)
-/** Tiles that can be on screen at once (4 behind the marker + 60 ahead, with a margin). */
-export const VISIBLE_SPAN = 72;
+/** Tiles drawn behind the marker (fading out) and ahead of it. */
+export const TILES_BEHIND = 3;
+export const TILES_AHEAD = 36;
+/** Tiles that can be on screen at once (with a margin); older tiles are gone, so the path may cross them. */
+export const VISIBLE_SPAN = TILES_BEHIND + TILES_AHEAD + 6;
 const MID_SWEEP = 0.2 * Math.PI; // a bend sharper than this (gaps under a 16th) becomes a spin mark
-const SPEEDS = [0.5, 1, 2, 3, 4];
-/** How much more open space a reversal must reach to be chosen when keeping the direction also works; tried from the top down. */
+/** How much more open space a reversal must reach to be chosen when keeping the direction also works; each is tried. */
 const REVERSE_LADDER = [14, 10, 7, 5, 3, 1];
-/** A speed mark is worth it when it saves about this many awkward bends in the next 8 notes. */
-const SPEED_MARK_COST = 4;
 
 /** Beat position (fractional beat index) of a time, from the tracked beats. */
 function beatPosFn(beats: number[], bpm: number): (t: number) => number {
@@ -103,50 +97,23 @@ function segCross(ax: number, ay: number, bx: number, by: number, cx: number, cy
   return d1 * d2 < -1e-9 && d3 * d4 < -1e-9;
 }
 
-/** How awkward a gap of x half turns is: straight is best, folds that cannot be drawn are worst. */
-function bendCost(x: number): number {
-  const near = (v: number) => Math.abs(x - v) < 0.02;
-  if (near(1)) return 0;
-  if (near(0.5) || near(1.5)) return 1; // right angles: also the ones that need reversals in runs
-  if (near(2 / 3) || near(4 / 3)) return 1.2;
-  if (x < 0.24) return 6; // too sharp: would need a spin mark
-  if (x > 1.6) {
-    const k = Math.round((x - 1) / 2);
-    const rem = x - 2 * k;
-    return rem >= 0.5 && rem <= 1.55 ? 2 : 5; // whole turns plus a bend, or a misleading straight
-  }
-  return 1.5; // 45/135 and 60 degrees
-}
+/** Time allowed for trying more reversal costs (the path is built when a stage starts). */
+const BUILD_BUDGET_MS = 700;
 
-/** Speed (x normal) for every note: the stretch's common gap straight, changing only for a clear gain. */
-function speedPlan(gap: number[]): number[] {
-  const windowCost = (i: number, sp: number) => {
-    let c = 0;
-    for (let k = i; k < Math.min(gap.length, i + 8); k++) c += bendCost(gap[k] * sp);
-    return c;
-  };
-  const out: number[] = [];
-  let v = gap.length ? SPEEDS.reduce((a, b) => (windowCost(1, b) < windowCost(1, a) ? b : a), 1) : 1;
-  for (let i = 0; i < gap.length; i++) {
-    let best = v;
-    let bestC = windowCost(i, v);
-    for (const sp of SPEEDS) {
-      if (sp === v) continue;
-      const c = windowCost(i, sp) + SPEED_MARK_COST;
-      if (c < bestC) { best = sp; bestC = c; }
-    }
-    v = best;
-    out.push(v);
-  }
-  return out;
-}
-
+/**
+ * Builds the path with each reversal cost (while time allows) and keeps the one with the fewest spin
+ * marks, then the fewest reversals.
+ */
 export function buildPath(notes: PlayNote[], beats: number[], bpm: number): PathData {
   let best: PathData | null = null;
+  const score = (d: PathData) => d.forced * 20 + d.reversals;
+  const t0 = performance.now();
   for (const cost of REVERSE_LADDER) {
     const d = buildOnce(notes, beats, bpm, cost);
-    if (!best || d.forced < best.forced) best = d;
-    if (d.forced === 0) break;
+    if (!best || score(d) < score(best)) best = d;
+    // out of time: stop once the path is good enough (a hard limit keeps the start from hanging)
+    const ms = performance.now() - t0;
+    if ((ms > BUILD_BUDGET_MS && best.forced <= 2) || ms > BUILD_BUDGET_MS * 3) break;
   }
   return best!;
 }
@@ -165,12 +132,11 @@ function buildOnce(notes: PlayNote[], beats: number[], bpm: number, reverseCost:
     const q3 = Math.max(1 / 3, Math.round(raw * 3) / 3);
     gap.push(Math.abs(q3 - raw) + 0.02 < Math.abs(q4 - raw) ? q3 : q4);
   }
-  const speed = speedPlan(gap);
-  const speed0 = speed[0] ?? 1;
+  const speed0 = 1; // half a turn per beat, the same in every song
 
   const plan = notes.map((nt, i) => {
     // the first step is a made-up lead-in: one beat at the opening speed, drawn straight
-    const g = i === 0 ? 1 : gap[i] * speed[i]; // in half turns
+    const g = i === 0 ? 1 : gap[i] * speed0; // in half turns
     let sweep = Math.PI * g;
     let slow = false;
     let loops = 0;
@@ -181,8 +147,7 @@ function buildOnce(notes: PlayNote[], beats: number[], bpm: number, reverseCost:
       else { sweep = Math.PI; slow = true; } // drawn straight; the marker turns slower to it
     }
     const mid = i > 0 && (nt.dbl || sweep < MID_SWEEP);
-    const speedMark = i > 0 && speed[i] !== speed[i - 1] ? speed[i] / speed[i - 1] : 1;
-    return { sweep, slow, mid, loops, speedMark };
+    return { sweep, slow, mid, loops };
   });
 
   const tiles: PathTile[] = [{ x: 0, y: 0, note: -1, sec: notes[0]?.sec ?? 0, loops: 0, slow: false }];
@@ -279,12 +244,12 @@ function buildOnce(notes: PlayNote[], beats: number[], bpm: number, reverseCost:
   const putTile = (i: number, o: { d: number; mm: number; x: number; y: number }, t0: number) => {
     tiles.push({ x: o.x, y: o.y, note: i, sec: notes[i].sec, loops: plan[i].loops, slow: plan[i].slow });
     addTile(tiles.length - 1);
-    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: o.d * plan[i].sweep, mid: false, tile: tiles.length - 1, slow: plan[i].slow, reverse: o.d !== state.dir, speedMark: plan[i].speedMark });
+    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: o.d * plan[i].sweep, mid: false, tile: tiles.length - 1, slow: plan[i].slow, reverse: o.d !== state.dir });
     // markers swap: the circling one now rests on the new tile, the other sits on the old pivot
     state = { dir: o.d, m: o.mm + Math.PI, pivot: tiles.length - 1 };
   };
   const putMid = (i: number, t0: number) => {
-    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: state.dir * plan[i].sweep, mid: true, tile: -1, slow: plan[i].slow, reverse: false, speedMark: plan[i].speedMark });
+    steps.push({ t0, t1: notes[i].t, pivot: state.pivot, m0: state.m, sweep: state.dir * plan[i].sweep, mid: true, tile: -1, slow: plan[i].slow, reverse: false });
     state = { ...state, m: state.m + state.dir * plan[i].sweep };
   };
   const undoTo = (c: Choice) => {
@@ -365,6 +330,5 @@ function buildOnce(notes: PlayNote[], beats: number[], bpm: number, reverseCost:
   return {
     tiles, steps, beat, speed0, forced,
     reversals: steps.filter((s) => s.reverse).length,
-    speedChanges: steps.filter((s) => s.speedMark !== 1).length,
   };
 }
