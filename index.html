@@ -21,32 +21,41 @@
     <header id="bar">
       <div class="brand">Beat Mapper</div>
       <div class="controls">
-        <label>모드
-          <select id="mode">
-            <option value="orbit3">원형 궤도 3키</option>
-            <option value="orbit1">원형 궤도 1키</option>
-            <option value="line4v">세로 낙하 4키</option>
-            <option value="drum2">두 음 드럼</option>
-            <option value="path1">박자 징검다리</option>
-            <option value="slash2">리듬 닌자</option>
-            <option value="deck6">원근 6레인</option>
-          </select>
-        </label>
-        <label>난이도
-          <select id="difficulty">
-            <option value="easy">쉬움</option>
-            <option value="normal" selected>보통</option>
-            <option value="hard">어려움</option>
-          </select>
-        </label>
-        <label>노트 <select id="shape" title="노트 모양"></select></label>
-        <label>색 <select id="palette" title="줄 색"></select></label>
-        <label title="음악 음량">음량 <input type="range" class="vol-music" min="0" max="1" step="0.05" /></label>
-        <span class="speed-wrap" title="노트 속도 (간격). - / = 키로 0.1씩, Shift와 함께 0.5씩">속도 <span class="speed-ctl"><button class="sp-dn" title="느리게 (- 키, Shift: 0.5씩)">−</button><span class="sp-val">1.0x</span><button class="sp-up" title="빠르게 (= 키, Shift: 0.5씩)">+</button></span></span>
-        <button id="keys" title="줄마다 누를 키 바꾸기">키 설정</button>
-        <button id="calib" title="소리와 입력 사이 지연 보정">오프셋 <span id="offset">0ms</span></button>
-        <button id="demo" title="코드로 합성한 데모 곡">데모 곡</button>
-        <label class="file">파일 열기<input id="file" type="file" accept="audio/*" hidden /></label>
+        <div class="group">
+          <label class="field"><span class="field-label">모드</span>
+            <select id="mode">
+              <option value="orbit3">원형 궤도 3키</option>
+              <option value="orbit1">원형 궤도 1키</option>
+              <option value="line4v">세로 낙하 4키</option>
+              <option value="drum2">두 음 드럼</option>
+              <option value="path1">박자 징검다리</option>
+              <option value="slash2">리듬 닌자</option>
+              <option value="deck6">원근 6레인</option>
+            </select>
+          </label>
+          <label class="field"><span class="field-label">난이도</span>
+            <select id="difficulty">
+              <option value="easy">쉬움</option>
+              <option value="normal" selected>보통</option>
+              <option value="hard">어려움</option>
+            </select>
+          </label>
+        </div>
+        <div class="group">
+          <button id="demo" title="코드로 합성한 데모 곡">데모 곡</button>
+          <label class="file primary">파일 열기<input id="file" type="file" accept="audio/*" hidden /></label>
+          <button id="settings-btn" aria-expanded="false" aria-controls="settings-panel" title="노트 모양·색·음량·속도·키·오프셋">설정</button>
+        </div>
+      </div>
+      <div id="settings-panel" hidden>
+        <label class="set-row"><span>노트 모양</span><select id="shape" title="노트 모양"></select></label>
+        <label class="set-row"><span>줄 색</span><select id="palette" title="줄 색"></select></label>
+        <label class="set-row" title="음악 음량"><span>음악 음량</span><input type="range" class="vol-music" min="0" max="1" step="0.05" /></label>
+        <div class="set-row speed-wrap" title="노트 속도 (간격). - / = 키로 0.1씩, Shift와 함께 0.5씩"><span>노트 속도</span><span class="speed-ctl"><button class="sp-dn" title="느리게 (- 키, Shift: 0.5씩)">−</button><span class="sp-val">1.0x</span><button class="sp-up" title="빠르게 (= 키, Shift: 0.5씩)">+</button></span></div>
+        <div class="set-buttons">
+          <button id="keys" title="줄마다 누를 키 바꾸기">키 설정</button>
+          <button id="calib" title="소리와 입력 사이 지연 보정">오프셋 <span id="offset">0ms</span></button>
+        </div>
       </div>
     </header>
     <div id="actions" hidden>

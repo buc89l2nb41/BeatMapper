@@ -93,6 +93,18 @@ const prog = (tau: number, r: readonly [number, number]) => clamp01((tau - r[0])
 const MONO = '"Cascadia Mono", Consolas, ui-monospace, monospace';
 const SANS = '"Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif';
 
+/** A touch pad: tapping its column plays `lane` (the key slot `slot`, for two-hand drum hits). */
+export interface TouchPad {
+  slot: number;
+  lane: number;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  color: string;
+  label: string;
+}
+
 export class Scene {
   readonly canvas: HTMLCanvasElement;
   readonly g: CanvasRenderingContext2D;
@@ -103,6 +115,9 @@ export class Scene {
   /** Key press state per lane for the lane glow: held now, and when it was last released (s). */
   private held = [false, false, false, false, false, false, false, false];
   private releasedAt = [-1e9, -1e9, -1e9, -1e9, -1e9, -1e9, -1e9, -1e9];
+
+  /** Show the touch pads (set once a touch is seen or the device has a coarse pointer). */
+  touchUI = false;
 
   press(lane: number): void {
     if (lane >= 0 && lane < 8) this.held[lane] = true;
@@ -184,7 +199,8 @@ export class Scene {
     }
     if (mode === 'line4v') {
       const hitX = this.h * 0.17;
-      const laneH = Math.min(this.w * 0.085, this.h * 0.12, 100);
+      // wider lanes on a narrow (phone) screen, so a finger fits
+      const laneH = Math.min(Math.max(this.w * 0.085, this.w < 700 ? this.w * 0.2 : 0), this.h * 0.12, 100);
       const c = this.h / 2;
       return { hitX, top: c - 2 * laneH, bottom: c + 2 * laneH, laneH, pps: (this.h - hitX) / APPROACH.line4v };
     }
@@ -315,7 +331,7 @@ export class Scene {
     g.fillStyle = COLORS.text;
     g.textAlign = 'center';
     g.font = `600 ${Math.round(R * 0.13)}px ${SANS}`;
-    g.fillText(dragging ? '놓으면 분석을 시작합니다' : '음악 파일을 끌어다 놓으세요', cx, cy - 4);
+    g.fillText(dragging ? '놓으면 분석을 시작합니다' : (this.touchUI ? '음악 파일을 여세요' : '음악 파일을 끌어다 놓으세요'), cx, cy - 4);
     g.fillStyle = COLORS.dim;
     g.font = `${Math.round(R * 0.075)}px ${SANS}`;
     g.fillText(message || 'WAV · MP3 · OGG · FLAC — 분석은 브라우저 안에서만 합니다', cx, cy + R * 0.16);
@@ -483,6 +499,110 @@ export class Scene {
 
   // ---------- reveal + play (one continuous scene) ----------
 
+  // ---------- touch pads ----------
+
+  /**
+   * Touch pads for a mode, in a row near the bottom of the screen. Each pad stands for a column: a tap
+   * anywhere in the column plays its lane (one-key modes: anywhere at all). Pads line up with the lanes
+   * where the lanes run down to the bottom (vertical 4 lanes, 6 lanes). Empty for the swipe mode.
+   */
+  touchPads(mode: Mode): TouchPad[] {
+    const colors = laneColors(mode);
+    const y1 = this.h - 58; // above the timing meter
+    let y0 = this.h * 0.8;
+    /** Pads split at the midpoints between lane centres; the outer ones reach the screen edges. */
+    const columns = (centers: number[]) => centers.map((c, k) => ({
+      x0: k === 0 ? 0 : (centers[k - 1] + c) / 2,
+      x1: k === centers.length - 1 ? this.w : (c + centers[k + 1]) / 2,
+    }));
+    const even = (n: number) => Array.from({ length: n }, (_, k) => ({ x0: (this.w * k) / n, x1: (this.w * (k + 1)) / n }));
+    let cols: { x0: number; x1: number }[];
+    let lanes: number[];
+    let labels: string[];
+    switch (mode) {
+      case 'orbit1':
+      case 'path1':
+        return [{ slot: 0, lane: 0, x0: 0, x1: this.w, y0, y1, color: colors[0], label: '탭 · 화면 어디든' }];
+      case 'slash2':
+        return [];
+      case 'orbit3':
+        cols = even(3); lanes = [0, 1, 2]; labels = ['◀', '▲', '▶'];
+        break;
+      case 'drum2':
+        cols = even(4); lanes = [1, 0, 0, 1]; labels = ['탁', '둥', '둥', '탁'];
+        break;
+      case 'line4v': {
+        const L = this.lineGeom(mode);
+        const centers = [0, 1, 2, 3].map((l) => this.fieldToScreen(mode, 1, L.hitX, L.top + (l + 0.5) * L.laneH)[0]);
+        cols = columns(centers); lanes = [0, 1, 2, 3]; labels = ['1', '2', '3', '4'];
+        break;
+      }
+      case 'deck6': {
+        const D = this.deckGeom();
+        const centers = [0, 1, 2, 3, 4, 5].map((l) => D.cx + ((l + 0.5) / 6 - 0.5) * D.Wn);
+        cols = columns(centers); lanes = [0, 1, 2, 3, 4, 5]; labels = ['', '', '', '', '', ''];
+        y0 = D.hy + Math.max(18, this.h * 0.055) / 2 + 10;
+        break;
+      }
+    }
+    return cols.map((c, k) => ({ slot: k, lane: lanes[k], ...c, y0, y1, color: colors[lanes[k]], label: labels[k] }));
+  }
+
+  /** The pad (column) under a touch at x, or null. */
+  padAt(mode: Mode, x: number): TouchPad | null {
+    return this.touchPads(mode).find((p) => x >= p.x0 && x < p.x1) ?? null;
+  }
+
+  /** Touch pads: tinted boxes in the lane colours that light up while touched, with a label. */
+  private drawTouchPads(mode: Mode, a: number): void {
+    const g = this.g;
+    const pads = this.touchPads(mode);
+    if (isSlash(mode)) {
+      g.globalAlpha = a * 0.75;
+      g.fillStyle = COLORS.text;
+      g.font = `600 15px ${SANS}`;
+      g.textAlign = 'center';
+      g.fillText('손가락으로 화살표 방향대로 그어 베기', this.w / 2, this.h - 70);
+      g.globalAlpha = 1;
+      return;
+    }
+    for (const p of pads) {
+      const k = this.glow(p.lane);
+      const x = p.x0 + 4;
+      const w = p.x1 - p.x0 - 8;
+      g.globalAlpha = a * (0.1 + 0.32 * k);
+      g.fillStyle = p.color;
+      this.roundRect(x, p.y0, w, p.y1 - p.y0, 14);
+      g.fill();
+      g.globalAlpha = a * (0.55 + 0.45 * k);
+      g.strokeStyle = p.color;
+      g.lineWidth = 2;
+      this.roundRect(x, p.y0, w, p.y1 - p.y0, 14);
+      g.stroke();
+      if (p.label) {
+        g.globalAlpha = a * 0.95;
+        g.fillStyle = p.color;
+        g.font = `700 ${p.label.length > 2 ? 16 : 22}px ${SANS}`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(p.label, x + w / 2, (p.y0 + p.y1) / 2);
+        g.textBaseline = 'alphabetic';
+      }
+    }
+    if (mode === 'deck6') {
+      // flick notes: swipe up on the pads
+      const colors = laneColors(mode);
+      g.globalAlpha = a * 0.95;
+      g.fillStyle = colors[6];
+      g.font = `700 15px ${SANS}`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('▲ 화살표 노트는 위로 쓸어올리기', this.w / 2, (pads[0].y0 + pads[0].y1) / 2);
+      g.textBaseline = 'alphabetic';
+    }
+    g.globalAlpha = 1;
+  }
+
   /**
    * tau: seconds since analysis finished. now: heard song time (negative during count-in).
    * Before REVEAL_END the analysis is drawn on a strip, then the strip morphs into the play field.
@@ -519,6 +639,7 @@ export class Scene {
       this.drawOrbitField(info, m, now, pW, pN, pB, pT);
     }
 
+    if (this.touchUI && m > 0) this.drawTouchPads(mode, m);
     if (m >= 1 && judge) this.drawPlayHud(info, now, judge, now >= 0);
     this.drawPopups(popups, now);
 
@@ -776,6 +897,7 @@ export class Scene {
 
   /** Key labels next to the hit line, drawn upright in screen space for both track directions. */
   private drawLaneLabels(mode: Mode, m: number): void {
+    if (this.touchUI) return; // the touch pads show the lanes instead
     const g = this.g;
     const L = this.lineGeom(mode);
     const labels = laneLabels(mode);
@@ -1630,7 +1752,8 @@ export class Scene {
     }
     g.globalAlpha = 1;
 
-    // key labels under the bar
+    // key labels under the bar (the touch pads take their place on a touch screen)
+    if (this.touchUI) { g.globalAlpha = 1; return; }
     const labels = laneLabels('deck6');
     g.globalAlpha = a * 0.8;
     g.fillStyle = COLORS.dim;

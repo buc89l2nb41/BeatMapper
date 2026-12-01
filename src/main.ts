@@ -1,7 +1,7 @@
 import { downmix, type AnalysisResult } from './analysis/index';
 import type { Difficulty } from './analysis/chart';
 import { CALIB_PRACTICE, calibrationTimes, clickTrack, SongPlayer } from './game/audio';
-import { isOneKey, isSlash, Judge, MODE_LABEL, MODES, playNotes, SLOT_LANE, type HitEvent, type Mode } from './game/judge';
+import { FLICK_LANE, isOneKey, isSlash, Judge, MODE_LABEL, MODES, playNotes, SLOT_LANE, type HitEvent, type Mode } from './game/judge';
 import { HIT_STYLES, HitSounds, intensityCurve, playHit, type HitStyle, type Intensity } from './game/hitsound';
 import { codeLabel, dirOfCode, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
 import { buildPath } from './game/path';
@@ -12,6 +12,8 @@ type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $('stage') as HTMLCanvasElement;
 const scene = new Scene(canvas);
+// touch pads on phones and tablets (also turned on by the first touch)
+if (window.matchMedia?.('(pointer: coarse)').matches) scene.touchUI = true;
 const modeSel = $('mode') as HTMLSelectElement;
 const diffSel = $('difficulty') as HTMLSelectElement;
 const fileInput = $('file') as HTMLInputElement;
@@ -75,9 +77,13 @@ function hit(lane: number, t: number, notes: SongInfo['notes'] | null, m: Mode):
 }
 
 /** Judged lanes with at least one key down. */
+/** Lanes held by touches (pointer id -> lane). */
+const touchLanes = new Map<number, number>();
+
 function lanesDown(m: Mode): Set<number> {
   const out = new Set<number>();
   for (const c of downCodes) { const l = laneOfCode(m, c); if (l >= 0) out.add(l); }
+  for (const l of touchLanes.values()) out.add(l);
   return out;
 }
 
@@ -167,6 +173,20 @@ let pause: { perf: number; tau: number; now: number; countFrom: number | null; w
 const pauseMenu = $('pause-menu');
 const pauseCount = $('pause-count');
 const pauseBtn = $('pause-btn');
+
+// ---------- settings panel (note shape, colours, volume, speed, keys, offset) ----------
+const settingsBtn = $('settings-btn');
+const settingsPanel = $('settings-panel');
+function setSettingsOpen(open: boolean): void {
+  settingsPanel.hidden = !open;
+  settingsBtn.setAttribute('aria-expanded', String(open));
+}
+settingsBtn.addEventListener('click', () => setSettingsOpen(settingsPanel.hidden !== false));
+// a click outside the panel closes it (the key settings panel opened from it stays open)
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target as Node;
+  if (!settingsPanel.hidden && !settingsPanel.contains(el) && !settingsBtn.contains(el) && !$('keys-panel').contains(el)) setSettingsOpen(false);
+});
 const COUNTDOWN = 3;
 
 // calibration
@@ -194,12 +214,13 @@ function setState(s: State): void {
   state = s;
   scene.releaseAll();
   document.body.classList.toggle('playing', s === 'stage' || s === 'calibrate');
+  if (s === 'stage' || s === 'calibrate') setSettingsOpen(false);
   document.body.classList.toggle('cutting', s === 'stage' && !!info && isSlash(info.mode));
   if (s !== 'stage') clearPause();
   pauseBtn.hidden = s !== 'stage';
   actions.hidden = s !== 'results';
   calibActions.hidden = !(s === 'calibrate' && calib?.done);
-  if (s === 'idle') setHint('끌어다 놓기 또는 오른쪽 위 "파일 열기" · "데모 곡"');
+  if (s === 'idle') setHint(scene.touchUI ? '위의 "파일 열기" 또는 "데모 곡"' : '끌어다 놓기 또는 위의 "파일 열기" · "데모 곡"');
   else if (s === 'stage') setHint('');
   else if (s === 'results') setHint('');
   else if (s === 'calibrate') setHint('Esc 취소');
@@ -540,35 +561,56 @@ window.addEventListener('keydown', (e) => {
     const lane = laneOfCode(info.mode, e.code);
     if (lane < 0) return;
     e.preventDefault();
-    const t = started ? player.songTime(e.timeStamp) - offsetMs / 1000 : -LEAD_IN;
-    // feedback works any time on the stage, also before the song starts
-    scene.press(lane);
-    hit(lane, t, info.notes, info.mode);
-    if (!started) return;
-    const slot = slotOfCode(info.mode, e.code);
-    const ev = judge.press(lane, t, dirOfCode(info.mode, e.code));
-    if (ev) {
-      if (ev.kind !== 'roll') popups.push(scene.makePopup(info, ev));
-      lastBig = ev.note.big && !ev.kind ? { ev, slot } : null;
-    } else if (lastBig && lastBig.ev.note.lane === lane && lastBig.slot !== slot && t - lastBig.ev.at < 0.08) {
-      // the other hand on a big drum note
-      const p = scene.makePopup(info, lastBig.ev);
-      popups.push({ ...p, text: '양손!', sub: '', y: p.y - 26, born: t });
-      lastBig = null;
-    }
+    stagePress(lane, slotOfCode(info.mode, e.code), e.timeStamp, dirOfCode(info.mode, e.code));
     return;
   }
-  if (state === 'calibrate' && calib && player && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) {
+  if (state === 'calibrate' && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) {
     e.preventDefault();
-    scene.press(0); // light only: a sound here would blur the click being measured
-    if (calib.done) return;
-    const t = player.songTime(e.timeStamp);
-    let best = 0;
-    calib.clicks.forEach((c, i) => { if (Math.abs(c - t) < Math.abs(calib!.clicks[best] - t)) best = i; });
-    // clicks are at least 300 ms apart, so a tap within 150 ms belongs to one click only
-    if (Math.abs(t - calib.clicks[best]) < 0.15 && calib.taps[best] === null) calib.taps[best] = (t - calib.clicks[best]) * 1000;
+    calibTap(e.timeStamp);
   }
 });
+
+/** A press on a lane during a stage (key or touch); `slot` tells the two hands apart in the drum mode. */
+function stagePress(lane: number, slot: number, timeStamp: number, dir?: number): void {
+  if (!info || !judge || !player) return;
+  const t = started ? player.songTime(timeStamp) - offsetMs / 1000 : -LEAD_IN;
+  // feedback works any time on the stage, also before the song starts
+  scene.press(lane);
+  hit(lane, t, info.notes, info.mode);
+  if (!started) return;
+  const ev = judge.press(lane, t, dir);
+  if (ev) {
+    if (ev.kind !== 'roll') popups.push(scene.makePopup(info, ev));
+    lastBig = ev.note.big && !ev.kind ? { ev, slot } : null;
+  } else if (lastBig && lastBig.ev.note.lane === lane && lastBig.slot !== slot && t - lastBig.ev.at < 0.08) {
+    // the other hand on a big drum note
+    const p = scene.makePopup(info, lastBig.ev);
+    popups.push({ ...p, text: '양손!', sub: '', y: p.y - 26, born: t });
+    lastBig = null;
+  }
+}
+
+/** A lane let go (no key or touch holds it any more): ends holds. */
+function stageRelease(lane: number, timeStamp: number): void {
+  if (!info) return;
+  scene.release(lane);
+  if (!pause && started && judge && player) {
+    const ev = judge.release(lane, player.songTime(timeStamp) - offsetMs / 1000, lanesDown(info.mode));
+    if (ev) popups.push(scene.makePopup(info, ev));
+  }
+}
+
+/** A tap while measuring the offset (key or touch). */
+function calibTap(timeStamp: number): void {
+  if (!calib || !player) return;
+  scene.press(0); // light only: a sound here would blur the click being measured
+  if (calib.done) return;
+  const t = player.songTime(timeStamp);
+  let best = 0;
+  calib.clicks.forEach((c, i) => { if (Math.abs(c - t) < Math.abs(calib!.clicks[best] - t)) best = i; });
+  // clicks are at least 300 ms apart, so a tap within 150 ms belongs to one click only
+  if (Math.abs(t - calib.clicks[best]) < 0.15 && calib.taps[best] === null) calib.taps[best] = (t - calib.clicks[best]) * 1000;
+}
 
 window.addEventListener('keyup', (e) => {
   downCodes.delete(e.code);
@@ -576,16 +618,13 @@ window.addEventListener('keyup', (e) => {
   if (state === 'stage' && info) {
     const lane = laneOfCode(info.mode, e.code);
     if (lane < 0 || lanesDown(info.mode).has(lane)) return; // another key of this lane is still down
-    scene.release(lane);
-    if (!pause && started && judge && player) {
-      const ev = judge.release(lane, player.songTime(e.timeStamp) - offsetMs / 1000, lanesDown(info.mode));
-      if (ev) popups.push(scene.makePopup(info, ev));
-    }
+    stageRelease(lane, e.timeStamp);
   }
   else if (state === 'calibrate' && (e.code === 'Space' || laneOfCode(mode, e.code) >= 0)) scene.release(0);
 });
 window.addEventListener('blur', () => {
   downCodes.clear();
+  touchLanes.clear();
   testDown.clear();
   scene.releaseAll();
   if (state === 'stage' && started) pauseGame(); // switching windows mid-song pauses it
@@ -621,6 +660,51 @@ canvas.addEventListener('pointermove', (e) => {
 const endBlade = () => { bladeOn = false; };
 canvas.addEventListener('pointerup', endBlade);
 canvas.addEventListener('pointercancel', endBlade);
+
+// ---------- touch play ----------
+// Every mode but the swipe mode: a touch presses the lane of the pad column under it (one-key modes:
+// anywhere) and lifting it releases the lane, so holds work and several fingers play chords. In the
+// 6-lane mode a quick swipe up also hits the flick key. Mouse clicks are left out (keys are there).
+const touchStart = new Map<number, { y: number; at: number; flicked: boolean }>();
+/** Pointer position on the canvas (from client coordinates, which every pointer event carries). */
+const canvasPos = (e: PointerEvent) => {
+  const r = canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+};
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse') return;
+  if (!scene.touchUI) scene.touchUI = true;
+  e.preventDefault();
+  if (state === 'calibrate') { touchLanes.set(e.pointerId, 0); calibTap(e.timeStamp); return; }
+  if (state !== 'stage' || pause || !info || isSlash(info.mode)) return;
+  const pos = canvasPos(e);
+  const pad = scene.padAt(info.mode, pos.x);
+  if (!pad) return;
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  touchLanes.set(e.pointerId, pad.lane);
+  touchStart.set(e.pointerId, { y: pos.y, at: e.timeStamp, flicked: false });
+  stagePress(pad.lane, pad.slot, e.timeStamp);
+});
+canvas.addEventListener('pointermove', (e) => {
+  const st = touchStart.get(e.pointerId);
+  if (!st || st.flicked || !info || info.mode !== 'deck6') return;
+  // a quick swipe up (40 px within 0.3 s) is a flick
+  if (st.y - canvasPos(e).y > 40 && e.timeStamp - st.at < 300) {
+    st.flicked = true;
+    stagePress(FLICK_LANE, FLICK_LANE, e.timeStamp);
+    stageRelease(FLICK_LANE, e.timeStamp);
+  }
+});
+const endTouch = (e: PointerEvent) => {
+  const lane = touchLanes.get(e.pointerId);
+  touchStart.delete(e.pointerId);
+  if (lane === undefined) return;
+  touchLanes.delete(e.pointerId);
+  if (state === 'calibrate') { scene.release(0); return; }
+  if (state === 'stage' && info && !lanesDown(info.mode).has(lane)) stageRelease(lane, e.timeStamp);
+};
+canvas.addEventListener('pointerup', endTouch);
+canvas.addEventListener('pointercancel', endTouch);
 
 function cutAlong(p0: { x: number; y: number; at: number }, p1: { x: number; y: number; at: number }): void {
   if (!started || pause || !judge || !player || !info || !isSlash(info.mode)) return;
@@ -681,7 +765,7 @@ function drawFrame(): void {
         started = true;
       } else {
         void p.resume();
-        setHint('소리를 켜려면 화면을 한 번 클릭하세요');
+        setHint(scene.touchUI ? '소리를 켜려면 화면을 한 번 탭하세요' : '소리를 켜려면 화면을 한 번 클릭하세요');
       }
     }
     let now = started ? p.songTime(nowPerf) : -LEAD_IN;
@@ -729,6 +813,8 @@ function debugHooks() {
     summary: () => judge?.summary(),
     /** Path-mode layout for the current chart (bend angles, marks), for checking the generator. */
     path: (build = buildPath) => info && analysis && build(info.notes, analysis.beats ?? [], analysis.bpm),
+    /** Touch pads of the current stage (for driving touch play in tests). */
+    pads: () => info && scene.touchPads(info.mode),
     analysis: () => analysis && { bpm: analysis.bpm, onsets: analysis.onsets.length, beats: analysis.beats.length, timings: analysis.timings, duration: analysis.duration },
   };
 }
