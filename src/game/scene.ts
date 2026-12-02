@@ -140,9 +140,14 @@ export class Scene {
     return Math.max(0, 1 - (performance.now() / 1000 - this.releasedAt[lane]) / 0.15);
   }
 
-  constructor(canvas: HTMLCanvasElement) {
+  /** A mode-picker miniature: no song info, score or count-in, just the play field playing itself. */
+  readonly mini: boolean;
+
+  constructor(canvas: HTMLCanvasElement, mini = false) {
     this.canvas = canvas;
     this.g = canvas.getContext('2d')!;
+    this.mini = mini;
+    if (mini) return;
     this.resize();
     window.addEventListener('resize', () => this.resize());
     window.visualViewport?.addEventListener('resize', () => this.resize());
@@ -159,6 +164,23 @@ export class Scene {
     this.canvas.style.width = `${this.w}px`;
     this.canvas.style.height = `${this.h}px`;
     this.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  /**
+   * Preview size: lays out the field for a w x h screen (the real one, so the miniature matches the game)
+   * and scales it down into a canvas of cssW x cssH.
+   */
+  setView(w: number, h: number, cssW: number, cssH: number): void {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.w = w;
+    this.h = h;
+    const pw = Math.round(cssW * dpr);
+    const ph = Math.round(cssH * dpr);
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+    }
+    this.g.setTransform(pw / w, 0, 0, ph / h, 0, 0);
   }
 
   clear(): void {
@@ -645,6 +667,7 @@ export class Scene {
     }
 
     if (this.touchUI && m > 0) this.drawTouchPads(mode, m);
+    if (this.mini) { this.drawPopups(popups, now); return; }
     if (m >= 1 && judge) this.drawPlayHud(info, now, judge, now >= 0);
     this.drawPopups(popups, now);
 

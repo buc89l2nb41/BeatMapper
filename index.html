@@ -18,12 +18,24 @@
       }
     </script>
     <canvas id="stage"></canvas>
+    <div id="mode-picker" role="dialog" aria-label="모드 선택" hidden>
+      <div class="picker-box">
+        <div class="picker-head">
+          <strong>모드 선택</strong>
+          <span class="picker-sub">미리보기를 보고 하나를 누르세요</span>
+          <button class="picker-close" type="button" aria-label="닫기">✕</button>
+        </div>
+        <div class="picker-status" hidden></div>
+        <div class="picker-grid"></div>
+      </div>
+    </div>
     <header id="bar">
       <div class="brand">Beat Mapper</div>
       <div class="controls">
         <div class="group">
-          <label class="field"><span class="field-label">모드</span>
-            <select id="mode">
+          <div class="field"><span class="field-label">모드</span>
+            <button id="mode-btn" type="button" aria-haspopup="dialog" title="모드마다 실제 화면 미리보기를 보고 고릅니다"><span id="mode-name">원형 궤도 3키</span> <span class="caret">▾</span></button>
+            <select id="mode" hidden>
               <option value="orbit3">원형 궤도 3키</option>
               <option value="orbit1">원형 궤도 1키</option>
               <option value="line4v">세로 낙하 4키</option>
@@ -32,7 +44,7 @@
               <option value="slash2">리듬 닌자</option>
               <option value="deck6">원근 6레인</option>
             </select>
-          </label>
+          </div>
           <label class="field"><span class="field-label">난이도</span>
             <select id="difficulty">
               <option value="easy">쉬움</option>

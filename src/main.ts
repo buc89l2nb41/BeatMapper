@@ -6,6 +6,7 @@ import { FLICK_LANE, isOneKey, isSlash, Judge, MODE_LABEL, MODES, playNotes, SLO
 import { HIT_STYLES, HitSounds, intensityCurve, playHit, type HitStyle, type Intensity } from './game/hitsound';
 import { codeLabel, dirOfCode, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
 import { buildPath } from './game/path';
+import { createModePicker } from './picker';
 import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, setScrollSpeed, SPEED, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
@@ -150,6 +151,8 @@ shapeSel.addEventListener('change', () => { store.set('shape', shapeSel.value); 
 paletteSel.addEventListener('change', () => { store.set('palette', paletteSel.value); applySkin(); paletteSel.blur(); if (!keysPanel.hidden) renderKeysPanel(); });
 modeSel.value = mode;
 diffSel.value = difficulty;
+const modeName = $('mode-name');
+modeName.textContent = MODE_LABEL[mode];
 
 let dragging = false;
 let idleMessage = '';
@@ -385,8 +388,18 @@ $('demo').addEventListener('click', async () => {
     setState('idle');
   }
 });
+// the mode is picked from live previews; the hidden select keeps the value
+const picker = createModePicker($('mode-picker'), {
+  current: () => mode,
+  choose: (m) => { modeSel.value = m; modeSel.dispatchEvent(new Event('change')); },
+  difficulty: () => difficulty,
+  shape: () => scene.shape,
+  touchUI: () => scene.touchUI,
+});
+$('mode-btn').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); setSettingsOpen(false); picker.open(); });
 modeSel.addEventListener('change', () => {
   mode = modeSel.value as Mode;
+  modeName.textContent = MODE_LABEL[mode];
   store.set('mode', mode);
   modeSel.blur();
   if (!keysPanel.hidden) renderKeysPanel();
@@ -549,6 +562,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (state !== 'calibrate' && speedKey(e, state === 'stage' && info ? info.mode : mode)) return;
   if (e.repeat) return;
+  if (picker.isOpen) { if (e.code === 'Escape') picker.close(); return; }
   if (e.code === 'Escape') {
     if (state === 'stage') {
       if (!pause) pauseGame();
