@@ -176,3 +176,14 @@ body.cutting #stage { cursor: crosshair; }
   .mode-card .mc-name { font-size: 12px; }
   .mode-card .mc-blurb { font-size: 10.5px; }
 }
+.picker-sub.idle-only { display: none; }
+.picker-sub b { color: var(--accent); font-weight: 700; }
+.picker-note { margin: 10px 14px 0; padding: 8px 10px; border-radius: 8px; font-size: 13px; color: #ffd0d0; background: rgba(120, 30, 40, 0.35); border: 1px solid rgba(255, 120, 130, 0.4); }
+/* on the idle screen the cards are the screen itself, under the top bar */
+#mode-picker.embedded { top: var(--bar-h, 60px); z-index: 2; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; align-items: stretch; }
+#mode-picker.embedded .picker-box { width: 100%; max-height: none; height: 100%; border: 0; border-radius: 0; box-shadow: none; background: rgba(6, 7, 13, 0.9); }
+#mode-picker.embedded .picker-grid { width: min(1200px, 100%); margin: 0 auto; }
+#mode-picker.embedded .picker-head { width: min(1200px, 100%); margin: 0 auto; border-bottom: 0; flex-wrap: wrap; }
+#mode-picker.embedded .picker-close, #mode-picker.embedded .picker-sub:not(.idle-only) { display: none; }
+#mode-picker.embedded .picker-sub.idle-only { display: inline; }
+#mode-picker.embedded .picker-head strong { font-size: 15px; }

@@ -6,7 +6,7 @@ import { FLICK_LANE, isOneKey, isSlash, Judge, MODE_LABEL, MODES, playNotes, SLO
 import { HIT_STYLES, HitSounds, intensityCurve, playHit, type HitStyle, type Intensity } from './game/hitsound';
 import { codeLabel, dirOfCode, getBindings, laneOfCode, RESERVED_CODES, resetBindings, setBinding, slotOfCode } from './game/keys';
 import { buildPath } from './game/path';
-import { createModePicker } from './picker';
+import { createModePicker, type ModePicker } from './picker';
 import { applyPalette, laneColors, LEAD_IN, NOTE_SHAPES, PALETTES, REVEAL, REVEAL_END, Scene, setScrollSpeed, SPEED, type NoteShape, type Palette, type Popup, type SongInfo } from './game/scene';
 
 type State = 'idle' | 'decoding' | 'stage' | 'results' | 'calibrate';
@@ -214,6 +214,14 @@ function setHint(text: string): void {
   hint.textContent = text;
 }
 
+/** Created further down; on the idle screen it shows the mode cards (see syncIdlePicker). */
+let picker: ModePicker | null = null;
+function syncIdlePicker(): void {
+  document.documentElement.style.setProperty('--bar-h', `${$('bar').offsetHeight}px`);
+  picker?.setIdle(state === 'idle', idleMessage);
+}
+window.addEventListener('resize', () => { if (state === 'idle') syncIdlePicker(); });
+
 function setState(s: State): void {
   state = s;
   scene.releaseAll();
@@ -224,7 +232,8 @@ function setState(s: State): void {
   pauseBtn.hidden = s !== 'stage';
   actions.hidden = s !== 'results';
   calibActions.hidden = !(s === 'calibrate' && calib?.done);
-  if (s === 'idle') setHint(scene.touchUI ? '위의 "파일 열기" 또는 "데모 곡"' : '끌어다 놓기 또는 위의 "파일 열기" · "데모 곡"');
+  syncIdlePicker();
+  if (s === 'idle') setHint(scene.touchUI ? '' : '음악 파일을 끌어다 놓아도 됩니다');
   else if (s === 'stage') setHint('');
   else if (s === 'results') setHint('');
   else if (s === 'calibrate') setHint('Esc 취소');
@@ -389,14 +398,15 @@ $('demo').addEventListener('click', async () => {
   }
 });
 // the mode is picked from live previews; the hidden select keeps the value
-const picker = createModePicker($('mode-picker'), {
+picker = createModePicker($('mode-picker'), {
   current: () => mode,
   choose: (m) => { modeSel.value = m; modeSel.dispatchEvent(new Event('change')); },
   difficulty: () => difficulty,
   shape: () => scene.shape,
   touchUI: () => scene.touchUI,
 });
-$('mode-btn').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); setSettingsOpen(false); picker.open(); });
+syncIdlePicker();
+$('mode-btn').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); setSettingsOpen(false); picker?.open(); });
 modeSel.addEventListener('change', () => {
   mode = modeSel.value as Mode;
   modeName.textContent = MODE_LABEL[mode];
@@ -562,7 +572,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (state !== 'calibrate' && speedKey(e, state === 'stage' && info ? info.mode : mode)) return;
   if (e.repeat) return;
-  if (picker.isOpen) { if (e.code === 'Escape') picker.close(); return; }
+  if (picker?.isOpen) { if (e.code === 'Escape') picker.close(); return; }
   if (e.code === 'Escape') {
     if (state === 'stage') {
       if (!pause) pauseGame();

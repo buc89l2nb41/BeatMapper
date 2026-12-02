@@ -75,9 +75,21 @@ function demoAnalysis(): Promise<AnalysisResult> {
   return demo;
 }
 
-export function createModePicker(root: HTMLElement, deps: PickerDeps): { open(): void; close(): void; readonly isOpen: boolean } {
+export interface ModePicker {
+  /** As a dialog over the screen (from the mode button outside the idle screen). */
+  open(): void;
+  close(): void;
+  readonly isOpen: boolean;
+  /** As the idle screen itself: always shown, picking a card only selects it. `message` is an error to show. */
+  setIdle(on: boolean, message?: string): void;
+}
+
+export function createModePicker(root: HTMLElement, deps: PickerDeps): ModePicker {
   const grid = root.querySelector<HTMLElement>('.picker-grid')!;
   const status = root.querySelector<HTMLElement>('.picker-status')!;
+  const note = root.querySelector<HTMLElement>('.picker-note')!;
+  let idle = false;
+  let loadError = '';
   let an: AnalysisResult | null = null;
   let raf = 0;
   let lastDraw = 0;
@@ -92,8 +104,9 @@ export function createModePicker(root: HTMLElement, deps: PickerDeps): { open():
     el.innerHTML = `<span class="mc-view"><canvas></canvas></span><span class="mc-name"></span><span class="mc-blurb"></span>`;
     el.querySelector('.mc-name')!.textContent = MODE_LABEL[mode];
     el.querySelector('.mc-blurb')!.textContent = BLURB[mode];
-    el.addEventListener('click', () => { deps.choose(mode); close(); });
-    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); deps.choose(mode); close(); } });
+    const pick = () => { deps.choose(mode); if (idle) mark(); else close(); };
+    el.addEventListener('click', pick);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
     grid.appendChild(el);
     return { mode, el, canvas: el.querySelector('canvas')!, scene: null, info: null, judge: null, popups: [], t0: 0, lit: [], lastRoll: new Map(), visible: false };
   });
@@ -194,34 +207,59 @@ export function createModePicker(root: HTMLElement, deps: PickerDeps): { open():
     grid.classList.toggle('portrait', window.innerHeight > window.innerWidth);
   }
 
-  function open(): void {
-    if (!root.hidden) return;
-    root.hidden = false;
-    mark();
-    cards.find((c) => c.mode === deps.current())?.el.scrollIntoView({ block: 'nearest' });
-    if (!an) {
-      status.textContent = '미리보기를 준비하는 중…';
-      status.hidden = false;
-      demoAnalysis().then((r) => {
-        an = r;
-        status.hidden = true;
-      }).catch((err) => {
-        status.textContent = `미리보기를 만들지 못했습니다 (${String((err as Error).message ?? err)}). 모드는 그대로 고를 수 있습니다.`;
-      });
-    }
-    lastDraw = 0;
-    raf = requestAnimationFrame(frame);
+  function showStatus(): void {
+    status.textContent = loadError || (an ? '' : '미리보기를 준비하는 중…');
+    status.hidden = !status.textContent;
   }
 
-  function close(): void {
+  function show(): void {
+    mark();
+    if (root.hidden) {
+      root.hidden = false;
+      cards.find((c) => c.mode === deps.current())?.el.scrollIntoView({ block: 'nearest' });
+      lastDraw = 0;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(frame);
+    }
+    if (!an && !loadError) {
+      demoAnalysis().then((r) => { an = r; showStatus(); }).catch((err) => {
+        loadError = `미리보기를 만들지 못했습니다 (${String((err as Error).message ?? err)}). 모드는 그대로 고를 수 있습니다.`;
+        showStatus();
+      });
+    }
+    showStatus();
+  }
+
+  function hide(): void {
     if (root.hidden) return;
     root.hidden = true;
     cancelAnimationFrame(raf);
+  }
+
+  function open(): void {
+    if (idle) {
+      cards.find((c) => c.mode === deps.current())?.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    show();
+  }
+
+  function close(): void {
+    if (!idle) hide();
+  }
+
+  function setIdle(on: boolean, message = ''): void {
+    idle = on;
+    root.classList.toggle('embedded', on);
+    note.textContent = message;
+    note.hidden = !message;
+    if (on) show();
+    else hide();
   }
 
   root.querySelector('.picker-close')!.addEventListener('click', close);
   root.addEventListener('click', (e) => { if (e.target === root) close(); });
   window.addEventListener('resize', () => { if (!root.hidden) mark(); });
 
-  return { open, close, get isOpen() { return !root.hidden; } };
+  return { open, close, setIdle, get isOpen() { return !root.hidden && !idle; } };
 }
