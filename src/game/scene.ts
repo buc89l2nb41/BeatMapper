@@ -145,6 +145,8 @@ export class Scene {
     this.g = canvas.getContext('2d')!;
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    window.visualViewport?.addEventListener('resize', () => this.resize());
+    window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 200));
   }
 
   resize(): void {
@@ -153,6 +155,9 @@ export class Scene {
     this.h = window.innerHeight;
     this.canvas.width = Math.round(this.w * dpr);
     this.canvas.height = Math.round(this.h * dpr);
+    // CSS size = drawing size; on phones 100vh is taller than the visible area and would stretch the picture
+    this.canvas.style.width = `${this.w}px`;
+    this.canvas.style.height = `${this.h}px`;
     this.g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 

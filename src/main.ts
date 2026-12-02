@@ -1,3 +1,4 @@
+import './polyfill';
 import { downmix, type AnalysisResult } from './analysis/index';
 import type { Difficulty } from './analysis/chart';
 import { CALIB_PRACTICE, calibrationTimes, clickTrack, SongPlayer } from './game/audio';
@@ -635,7 +636,9 @@ $('pause-restart').addEventListener('click', () => { clearPause(); player?.stop(
 $('pause-results').addEventListener('click', () => toResults());
 $('pause-quit').addEventListener('click', () => { clearPause(); player?.stop(); idleMessage = ''; setState('idle'); });
 
-window.addEventListener('pointerdown', () => { void player?.resume(); });
+// Phones unlock audio only from a finished gesture (touchend / click), not from pointerdown.
+const unlockAudio = (): void => { if (!pause) getPlayer().unlock(); };
+for (const ev of ['pointerdown', 'touchend', 'click', 'keydown'] as const) window.addEventListener(ev, unlockAudio, { capture: true });
 
 // ---------- mouse cuts (리듬 닌자) ----------
 // Hold the button and swipe: every note the stroke crosses near its time is cut. The stroke has to be
@@ -738,14 +741,43 @@ function cutAlong(p0: { x: number; y: number; at: number }, p1: { x: number; y: 
 // ---------- loop ----------
 
 let frameErrors = 0;
+let lastError = '';
+window.addEventListener('error', (e) => { lastError = String(e.message); });
+window.addEventListener('unhandledrejection', (e) => { lastError = String((e.reason as Error)?.message ?? e.reason); });
 /** One animation frame. A drawing error is logged but never stops the loop (the game would freeze). */
 function frame(): void {
   try {
     drawFrame();
   } catch (err) {
+    lastError = String((err as Error)?.message ?? err);
     if (frameErrors++ < 5) console.error(err);
   }
+  if (debugBox) updateDebugBox();
   requestAnimationFrame(frame);
+}
+
+// Open the page with ?debug to see the audio clock and the last error on screen (for phones without a console).
+const debugBox = new URLSearchParams(location.search).has('debug') ? document.createElement('pre') : null;
+if (debugBox) {
+  debugBox.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:9;margin:0;padding:6px 8px;max-width:calc(100vw - 8px);' +
+    'white-space:pre-wrap;font:11px/1.35 monospace;color:#fff;background:rgba(0,0,0,0.75);border-radius:6px;pointer-events:none';
+  document.body.appendChild(debugBox);
+}
+let debugAt = 0;
+function updateDebugBox(): void {
+  const t = performance.now();
+  if (!debugBox || t - debugAt < 250) return;
+  debugAt = t;
+  const c = player?.ctx;
+  const ts = c?.getOutputTimestamp?.();
+  debugBox.textContent = [
+    `state ${state}  started ${started}  frameErrors ${frameErrors}`,
+    `audio ${c ? `${c.state} ${c.sampleRate}Hz t=${c.currentTime.toFixed(2)} lat=${(((c.outputLatency || 0) + c.baseLatency) * 1000).toFixed(0)}ms` : 'none'}`,
+    `outTs ${ts ? `${ts.contextTime?.toFixed(2)} @ ${ts.performanceTime?.toFixed(0)} (now ${t.toFixed(0)})` : '-'}`,
+    `song ${player ? player.songTime(t).toFixed(2) : '-'}  notes ${info?.notes.length ?? 0}  view ${innerWidth}x${innerHeight} dpr ${devicePixelRatio}`,
+    `error ${lastError || '-'}`,
+    navigator.userAgent,
+  ].join('\n');
 }
 
 function drawFrame(): void {

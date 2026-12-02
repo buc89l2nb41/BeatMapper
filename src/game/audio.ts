@@ -59,6 +59,24 @@ export class SongPlayer {
     if (this.ctx.state !== 'running') await this.ctx.resume();
   }
 
+  private unlocked = false;
+  /**
+   * Call from inside a user gesture (touchend / click / keydown). Phones only let audio start from
+   * such a gesture: resume() there and play one silent sample, which is what iOS needs to unlock.
+   * The iOS silent switch would also mute Web Audio, so ask for "playback" audio like a music app.
+   */
+  unlock(): void {
+    const nav = navigator as unknown as { audioSession?: { type: string } };
+    try { if (nav.audioSession && nav.audioSession.type !== 'playback') nav.audioSession.type = 'playback'; } catch { /* unsupported */ }
+    if (!this.hold && this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+    if (this.unlocked) return;
+    this.unlocked = true;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+    src.connect(this.ctx.destination);
+    src.start();
+  }
+
   /** Starts the buffer so that song time 0 is heard `leadIn` seconds from now. */
   play(buffer: AudioBuffer, leadIn: number): void {
     this.stop();
@@ -83,12 +101,15 @@ export class SongPlayer {
   /** Context time being heard at a given performance.now() timestamp. */
   heardContextTime(perfMs: number): number {
     const ctx = this.ctx;
+    const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+    const simple = ctx.currentTime - lat - (performance.now() - perfMs) / 1000;
     const ts = ctx.getOutputTimestamp?.();
     if (ts && ts.contextTime !== undefined && ts.performanceTime !== undefined && ts.performanceTime > 0) {
-      return ts.contextTime + (perfMs - ts.performanceTime) / 1000;
+      const precise = ts.contextTime + (perfMs - ts.performanceTime) / 1000;
+      // some mobile browsers report the timestamp on another clock or stale; trust it only when close
+      if (Math.abs(precise - simple) < 0.5) return precise;
     }
-    const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-    return ctx.currentTime - lat - (performance.now() - perfMs) / 1000;
+    return simple;
   }
 
   /** Song time heard at performance.now() = perfMs (defaults to now). */
