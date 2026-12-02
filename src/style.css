@@ -9,7 +9,8 @@
   --dim: #8189a6;
   --accent: #6ff0c4;
 }
-* { box-sizing: border-box; }
+/* manipulation = scrolling and pinch stay, but Safari's double-tap zoom is off (fast taps on a menu or card won't zoom) */
+* { box-sizing: border-box; touch-action: manipulation; }
 html, body {
   margin: 0;
   height: 100%;
@@ -185,3 +186,9 @@ body.cutting #stage { cursor: crosshair; }
 #mode-picker.embedded .picker-close, #mode-picker.embedded .picker-sub:not(.idle-only) { display: none; }
 #mode-picker.embedded .picker-sub.idle-only { display: inline; }
 #mode-picker.embedded .picker-head strong { font-size: 15px; }
+.speed-ctl { -webkit-user-select: none; user-select: none; }
+@media (pointer: coarse) {
+  .speed-ctl { gap: 6px; }
+  .speed-ctl button { width: 46px; min-height: 44px; font-size: 20px; }
+  .speed-ctl .sp-val { min-width: 48px; font-size: 15px; }
+}

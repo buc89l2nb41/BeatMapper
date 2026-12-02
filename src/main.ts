@@ -110,7 +110,33 @@ function changeSpeed(delta: number, toast = false): void {
 for (const ctl of speedCtls) {
   for (const [cls, d] of [['sp-dn', -1], ['sp-up', 1]] as const) {
     const b = ctl.querySelector<HTMLButtonElement>('.' + cls)!;
-    b.addEventListener('click', (e) => { b.blur(); changeSpeed(d * (e.shiftKey ? 0.5 : SPEED.step)); });
+    // touch: one step on touch-down, then holding repeats faster and faster; the page never sees a
+    // double tap (Safari would zoom) and the click that follows is skipped
+    let repeat = 0;
+    let fromTouch = false;
+    const stop = () => { clearTimeout(repeat); repeat = 0; };
+    b.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      e.preventDefault();
+      fromTouch = true;
+      stop();
+      changeSpeed(d * SPEED.step);
+      let delay = 400;
+      const tick = () => {
+        if (b.disabled) return stop();
+        changeSpeed(d * SPEED.step);
+        delay = Math.max(60, delay * 0.75);
+        repeat = window.setTimeout(tick, delay);
+      };
+      repeat = window.setTimeout(tick, delay);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave'] as const) b.addEventListener(ev, stop);
+    b.addEventListener('dblclick', (e) => e.preventDefault());
+    b.addEventListener('click', (e) => {
+      b.blur();
+      if (fromTouch) { fromTouch = false; return; }
+      changeSpeed(d * (e.shiftKey ? 0.5 : SPEED.step));
+    });
   }
 }
 function applySpeed(): void {
