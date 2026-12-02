@@ -132,8 +132,6 @@ input.vol-music, input.vol-sfx { width: 80px; vertical-align: middle; accent-col
   pointer-events: none; z-index: 7;
 }
 body.cutting #stage { cursor: crosshair; }
-#mode-btn { display: inline-flex; align-items: center; gap: 6px; min-width: 150px; justify-content: space-between; font-weight: 600; }
-#mode-btn .caret { color: var(--accent); font-size: 12px; }
 #mode-picker {
   position: fixed; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center;
   background: rgba(3, 4, 9, 0.72); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);

@@ -35,18 +35,16 @@
       <div class="brand">Beat Mapper</div>
       <div class="controls">
         <div class="group">
-          <div class="field"><span class="field-label">모드</span>
-            <button id="mode-btn" type="button" aria-haspopup="dialog" title="모드마다 실제 화면 미리보기를 보고 고릅니다"><span id="mode-name">원형 궤도 3키</span> <span class="caret">▾</span></button>
-            <select id="mode" hidden>
-              <option value="orbit3">원형 궤도 3키</option>
-              <option value="orbit1">원형 궤도 1키</option>
-              <option value="line4v">세로 낙하 4키</option>
-              <option value="drum2">두 음 드럼</option>
-              <option value="path1">박자 징검다리</option>
-              <option value="slash2">리듬 닌자</option>
-              <option value="deck6">원근 6레인</option>
-            </select>
-          </div>
+          <!-- the mode is picked from the preview cards on the idle screen -->
+          <select id="mode" hidden>
+            <option value="orbit3">원형 궤도 3키</option>
+            <option value="orbit1">원형 궤도 1키</option>
+            <option value="line4v">세로 낙하 4키</option>
+            <option value="drum2">두 음 드럼</option>
+            <option value="path1">박자 징검다리</option>
+            <option value="slash2">리듬 닌자</option>
+            <option value="deck6">원근 6레인</option>
+          </select>
           <label class="field"><span class="field-label">난이도</span>
             <select id="difficulty">
               <option value="easy">쉬움</option>

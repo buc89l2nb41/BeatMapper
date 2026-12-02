@@ -151,8 +151,6 @@ shapeSel.addEventListener('change', () => { store.set('shape', shapeSel.value); 
 paletteSel.addEventListener('change', () => { store.set('palette', paletteSel.value); applySkin(); paletteSel.blur(); if (!keysPanel.hidden) renderKeysPanel(); });
 modeSel.value = mode;
 diffSel.value = difficulty;
-const modeName = $('mode-name');
-modeName.textContent = MODE_LABEL[mode];
 
 let dragging = false;
 let idleMessage = '';
@@ -406,10 +404,8 @@ picker = createModePicker($('mode-picker'), {
   touchUI: () => scene.touchUI,
 });
 syncIdlePicker();
-$('mode-btn').addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); setSettingsOpen(false); picker?.open(); });
 modeSel.addEventListener('change', () => {
   mode = modeSel.value as Mode;
-  modeName.textContent = MODE_LABEL[mode];
   store.set('mode', mode);
   modeSel.blur();
   if (!keysPanel.hidden) renderKeysPanel();
