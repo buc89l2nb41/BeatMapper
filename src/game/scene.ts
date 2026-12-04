@@ -12,6 +12,8 @@ export const COLORS = {
   beat: '#ffffff',
   text: '#e8ecf8',
   dim: '#8189a6',
+  /** Secondary text that has to be read while playing. */
+  soft: '#c6cde6',
   ring: '#dfe6ff',
   grade: { perfect: '#7ff7d4', great: '#7fc8ff', good: '#ffd27f', miss: '#ff6b7d' } as Record<Grade, string>,
 };
@@ -93,6 +95,8 @@ const prog = (tau: number, r: readonly [number, number]) => clamp01((tau - r[0])
 const MONO = '"Cascadia Mono", Consolas, ui-monospace, monospace';
 const SANS = '"Pretendard", "Segoe UI", "Malgun Gothic", system-ui, sans-serif';
 
+type PadIcon = 'none' | 'note' | 'left' | 'up' | 'right' | 'skin' | 'rim' | 'tap';
+
 /** A touch pad: tapping its column plays `lane` (the key slot `slot`, for two-hand drum hits). */
 export interface TouchPad {
   slot: number;
@@ -102,7 +106,11 @@ export interface TouchPad {
   y0: number;
   y1: number;
   color: string;
-  label: string;
+  /** What is drawn on the key. */
+  icon: PadIcon;
+  /** The drawn key (same width for every pad); x0..x1 is the wider column that takes taps. */
+  kx: number;
+  kw: number;
 }
 
 export class Scene {
@@ -183,6 +191,28 @@ export class Scene {
     this.g.setTransform(pw / w, 0, 0, ph / h, 0, 0);
   }
 
+  /** Phone held upright: the corner texts need their own places. */
+  private get narrow(): boolean {
+    return this.w < 700;
+  }
+
+  /** Phone on its side: little height left above the touch pads. */
+  private get flat(): boolean {
+    return this.touchUI && this.h < 500;
+  }
+
+  /** Text with a dark outline, readable over notes, tiles and waveforms. */
+  private outlined(text: string, x: number, y: number): void {
+    const g = this.g;
+    g.save();
+    g.strokeStyle = 'rgba(6,7,13,0.9)';
+    g.lineWidth = 5;
+    g.lineJoin = 'round';
+    g.strokeText(text, x, y);
+    g.restore();
+    g.fillText(text, x, y);
+  }
+
   clear(): void {
     const g = this.g;
     g.fillStyle = COLORS.bg;
@@ -206,8 +236,8 @@ export class Scene {
 
   private orbitGeom() {
     const cx = this.w / 2;
-    const cy = this.h * 0.54;
-    const R = Math.min(this.w, this.h) * 0.24;
+    const R = Math.min(this.w, this.h) * (this.flat ? 0.2 : 0.24);
+    const cy = this.flat ? this.padTop() - R - 10 : this.h * 0.54;
     return { cx, cy, R, Rc: R * 0.56 };
   }
 
@@ -225,13 +255,20 @@ export class Scene {
       return { hitX, top: c - laneH / 2, bottom: c + laneH / 2, laneH, pps: (this.w - hitX) / APPROACH.drum2 };
     }
     if (mode === 'line4v') {
-      const hitX = this.h * 0.17;
-      // wider lanes on a narrow (phone) screen, so a finger fits
-      const laneH = Math.min(Math.max(this.w * 0.085, this.w < 700 ? this.w * 0.2 : 0), this.h * 0.12, 100);
+      // touch: four finger-wide lanes, and the hit line sits just above the touch pads
+      const hitX = this.touchUI ? this.h - this.padTop() + 20 : this.h * 0.17;
+      const laneH = this.touchUI
+        ? Math.min(this.w * 0.235, 120)
+        : Math.min(Math.max(this.w * 0.085, this.w < 700 ? this.w * 0.2 : 0), this.h * 0.12, 100);
       const c = this.h / 2;
       return { hitX, top: c - 2 * laneH, bottom: c + 2 * laneH, laneH, pps: (this.h - hitX) / APPROACH.line4v };
     }
     throw new Error(`no line geometry for ${mode}`);
+  }
+
+  /** How far the field reaches in x: the vertical lanes run up the screen, which is longer than wide on a phone. */
+  private fieldLen(mode: Mode): number {
+    return mode === 'line4v' ? Math.max(this.w, this.h) : this.w;
   }
 
   /** Field y of a lane's center (the drum mode has one track for both lanes). */
@@ -242,6 +279,7 @@ export class Scene {
   /** Track backgrounds and hit marks for the straight modes (alpha a). */
   private drawTrack(mode: Mode, L: { hitX: number; top: number; laneH: number }, a: number): void {
     const g = this.g;
+    const len = this.fieldLen(mode);
     const colors = laneColors(mode);
     if (isDrum(mode)) {
       g.globalAlpha = 0.6 * a;
@@ -271,7 +309,7 @@ export class Scene {
       const y = L.top + l * L.laneH;
       g.globalAlpha = 0.6 * a;
       g.fillStyle = l % 2 ? 'rgba(255,255,255,0.025)' : 'rgba(255,255,255,0.05)';
-      g.fillRect(0, y, this.w, L.laneH);
+      g.fillRect(0, y, len, L.laneH);
       g.fillStyle = colors[l];
       g.globalAlpha = a;
       g.fillRect(L.hitX - 3, y + 4, 6, L.laneH - 8);
@@ -497,10 +535,11 @@ export class Scene {
     let y = 74;
     g.textAlign = 'left';
     for (const [k, v, at] of lines) {
-      const a = clamp01((tau - at) / 0.3);
+      // on a phone the play field needs this corner, so the info fades once the field is ready
+      const a = clamp01((tau - at) / 0.3) * (this.narrow || this.flat ? 1 - clamp01((tau - REVEAL_END) / 0.6) : 1);
       if (a <= 0) continue;
       g.globalAlpha = a;
-      g.fillStyle = COLORS.dim;
+      g.fillStyle = COLORS.soft;
       g.font = `12px ${SANS}`;
       g.fillText(k, x, y);
       g.fillStyle = COLORS.text;
@@ -516,6 +555,16 @@ export class Scene {
     g.globalAlpha = alpha;
     g.textAlign = 'center';
     g.fillStyle = COLORS.text;
+    if (this.narrow) {
+      // the song info fills the top of a phone screen: caption between the analysis strip and the touch pads
+      g.font = `700 20px ${SANS}`;
+      this.outlined(text, this.w / 2, this.h * 0.75 + 26);
+      g.fillStyle = COLORS.soft;
+      g.font = `600 15px ${MONO}`;
+      this.outlined(sub, this.w / 2, this.h * 0.75 + 48);
+      g.globalAlpha = 1;
+      return;
+    }
     g.font = `600 ${Math.round(Math.min(this.w, this.h) * 0.032)}px ${SANS}`;
     g.fillText(text, this.w / 2, this.h * 0.16);
     g.fillStyle = COLORS.dim;
@@ -536,7 +585,8 @@ export class Scene {
   touchPads(mode: Mode): TouchPad[] {
     const colors = laneColors(mode);
     const y1 = this.h - 58; // above the timing meter
-    let y0 = this.h * 0.8;
+    let y0 = this.padTop();
+    let keyW = 0; // drawn key width; 0 = the whole column
     /** Pads split at the midpoints between lane centres; the outer ones reach the screen edges. */
     const columns = (centers: number[]) => centers.map((c, k) => ({
       x0: k === 0 ? 0 : (centers[k - 1] + c) / 2,
@@ -545,34 +595,52 @@ export class Scene {
     const even = (n: number) => Array.from({ length: n }, (_, k) => ({ x0: (this.w * k) / n, x1: (this.w * (k + 1)) / n }));
     let cols: { x0: number; x1: number }[];
     let lanes: number[];
-    let labels: string[];
+    let icons: PadIcon[];
+    let mids: number[] | null = null;
     switch (mode) {
       case 'orbit1':
       case 'path1':
-        return [{ slot: 0, lane: 0, x0: 0, x1: this.w, y0, y1, color: colors[0], label: '탭 · 화면 어디든' }];
+        {
+        // a slim bar: the whole screen is the pad, and notes pass behind this spot
+        const kw = 220;
+        y0 = y1 - 46;
+        return [{ slot: 0, lane: 0, x0: 0, x1: this.w, kx: (this.w - kw) / 2, kw, y0, y1, color: colors[0], icon: 'tap' }];
+      }
       case 'slash2':
         return [];
       case 'orbit3':
-        cols = even(3); lanes = [0, 1, 2]; labels = ['◀', '▲', '▶'];
+        cols = even(3); lanes = [0, 1, 2]; icons = ['left', 'up', 'right'];
         break;
       case 'drum2':
-        cols = even(4); lanes = [1, 0, 0, 1]; labels = ['탁', '둥', '둥', '탁'];
+        cols = even(4); lanes = [1, 0, 0, 1]; icons = ['rim', 'skin', 'skin', 'rim'];
         break;
       case 'line4v': {
         const L = this.lineGeom(mode);
         const centers = [0, 1, 2, 3].map((l) => this.fieldToScreen(mode, 1, L.hitX, L.top + (l + 0.5) * L.laneH)[0]);
-        cols = columns(centers); lanes = [0, 1, 2, 3]; labels = ['1', '2', '3', '4'];
+        cols = columns(centers); lanes = [0, 1, 2, 3]; icons = ['note', 'note', 'note', 'note'];
+        mids = centers; keyW = L.laneH;
         break;
       }
       case 'deck6': {
         const D = this.deckGeom();
         const centers = [0, 1, 2, 3, 4, 5].map((l) => D.cx + ((l + 0.5) / 6 - 0.5) * D.Wn);
-        cols = columns(centers); lanes = [0, 1, 2, 3, 4, 5]; labels = ['', '', '', '', '', ''];
+        cols = columns(centers); lanes = [0, 1, 2, 3, 4, 5]; icons = lanes.map(() => 'none' as const);
+        mids = centers; keyW = D.Wn / 6;
         y0 = D.hy + Math.max(18, this.h * 0.055) / 2 + 10;
         break;
       }
     }
-    return cols.map((c, k) => ({ slot: k, lane: lanes[k], ...c, y0, y1, color: colors[lanes[k]], label: labels[k] }));
+    return cols.map((c, k) => {
+      const w = keyW || c.x1 - c.x0;
+      const mid = mids ? mids[k] : (c.x0 + c.x1) / 2;
+      return { slot: k, lane: lanes[k], ...c, kx: mid - w / 2 + 3, kw: w - 6, y0, y1, color: colors[lanes[k]], icon: icons[k] };
+    });
+  }
+
+  /** Top edge of the touch pads: about a thumb tall on any screen. */
+  private padTop(): number {
+    const y1 = this.h - 58;
+    return Math.max(y1 - 116, Math.min(this.h * 0.8, y1 - 50));
   }
 
   /** The pad (column) under a touch at x, or null. */
@@ -580,51 +648,153 @@ export class Scene {
     return this.touchPads(mode).find((p) => x >= p.x0 && x < p.x1) ?? null;
   }
 
-  /** Touch pads: tinted boxes in the lane colours that light up while touched, with a label. */
-  private drawTouchPads(mode: Mode, a: number): void {
+  /** One touch key: a thick cap with a lit front edge. Pressing (k = 0..1) pushes it down onto its base. */
+  private drawKey(p: TouchPad, a: number, k: number): void {
+    const g = this.g;
+    const x = p.kx;
+    const w = p.kw;
+    const lip = Math.min(9, (p.y1 - p.y0) * 0.12);
+    const H = p.y1 - p.y0 - lip;
+    const y = p.y0 + lip * 0.8 * k;
+    const r = Math.min(14, H * 0.28, w * 0.22);
+    const cap = (top: number) => this.roundRect(x, top, w, H, r);
+    const shade = (top: number, bottom: number) => {
+      const gr = g.createLinearGradient(0, y, 0, y + H);
+      gr.addColorStop(0, `rgba(8,10,22,${top})`);
+      gr.addColorStop(1, `rgba(8,10,22,${bottom})`);
+      return gr;
+    };
+    g.save();
+    g.globalAlpha = a;
+    // base
+    g.fillStyle = p.color;
+    cap(p.y0 + lip);
+    g.fill();
+    g.fillStyle = 'rgba(8,10,22,0.62)';
+    g.fill();
+    // cap
+    g.fillStyle = p.color;
+    cap(y);
+    g.fill();
+    g.fillStyle = shade(lerp(0.55, 0.05, k), lerp(0.84, 0.4, k));
+    g.fill();
+    // lit front edge, where the notes land
+    g.clip();
+    g.fillStyle = p.color;
+    g.fillRect(x, y, w, 5);
+    g.fillStyle = `rgba(255,255,255,${0.25 + 0.6 * k})`;
+    g.fillRect(x, y, w, 2);
+    g.restore();
+    g.globalAlpha = a;
+    this.padIcon(p, x + w / 2, y + H / 2 + 2, Math.min(H * 0.26, w * 0.24, 26), k);
+    g.globalAlpha = 1;
+  }
+
+  private padIcon(p: TouchPad, cx: number, cy: number, r: number, k: number): void {
+    const g = this.g;
+    const ink = k > 0.3 || p.icon === 'tap' ? '#ffffff' : p.color;
+    g.strokeStyle = ink;
+    g.fillStyle = ink;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.lineWidth = Math.max(3, r * 0.2);
+    const ring = (rad: number) => { g.beginPath(); g.arc(cx, cy, rad, 0, Math.PI * 2); };
+    switch (p.icon) {
+      case 'note':
+        ring(r); g.stroke();
+        ring(r * 0.36); g.fill();
+        break;
+      case 'left':
+      case 'up':
+      case 'right': {
+        const [dx, dy] = p.icon === 'left' ? [-1, 0] : p.icon === 'right' ? [1, 0] : [0, -1];
+        g.lineWidth = Math.max(4, r * 0.32);
+        g.beginPath();
+        g.moveTo(cx - dx * r * 0.45 - dy * r * 0.9, cy - dy * r * 0.45 + dx * r * 0.9);
+        g.lineTo(cx + dx * r * 0.45, cy + dy * r * 0.45);
+        g.lineTo(cx - dx * r * 0.45 + dy * r * 0.9, cy - dy * r * 0.45 - dx * r * 0.9);
+        g.stroke();
+        break;
+      }
+      case 'skin': // low drum sound: a filled drum head
+      case 'rim': { // high drum sound: only the rim
+        const R = r * 1.25;
+        ring(R);
+        if (p.icon === 'skin') g.fill(); else g.stroke();
+        g.fillStyle = p.icon === 'skin' && k <= 0.3 ? '#0a0c18' : p.icon === 'skin' ? p.color : '#ffffff';
+        g.font = `800 ${Math.round(R * 1.05)}px ${SANS}`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(p.icon === 'skin' ? '둥' : '탁', cx, cy + 1);
+        g.textBaseline = 'alphabetic';
+        break;
+      }
+      case 'tap': {
+        g.font = `700 16px ${SANS}`;
+        const text = '화면 어디든 탭';
+        const tw = g.measureText(text).width;
+        const left = cx - (r * 2 + 10 + tw) / 2;
+        cx = left + r;
+        ring(r); g.stroke();
+        ring(r * 0.42); g.fill();
+        g.fillStyle = '#ffffff';
+        g.textAlign = 'left';
+        g.textBaseline = 'middle';
+        g.fillText(text, left + r * 2 + 10, cy + 1);
+        g.textBaseline = 'alphabetic';
+        break;
+      }
+    }
+    g.lineCap = 'butt';
+    g.lineJoin = 'miter';
+  }
+
+  /** Touch pads: keys in the lane colours that sink and light up while touched. */
+  private drawTouchPads(mode: Mode, a: number, flickSoon: boolean): void {
     const g = this.g;
     const pads = this.touchPads(mode);
     if (isSlash(mode)) {
-      g.globalAlpha = a * 0.75;
+      g.globalAlpha = a;
       g.fillStyle = COLORS.text;
-      g.font = `600 15px ${SANS}`;
+      g.font = `700 18px ${SANS}`;
       g.textAlign = 'center';
-      g.fillText('손가락으로 화살표 방향대로 그어 베기', this.w / 2, this.h - 70);
+      this.outlined('손가락으로 화살표 방향대로 그어 베기', this.w / 2, this.h - 70);
       g.globalAlpha = 1;
       return;
     }
-    for (const p of pads) {
-      const k = this.glow(p.lane);
-      const x = p.x0 + 4;
-      const w = p.x1 - p.x0 - 8;
-      g.globalAlpha = a * (0.1 + 0.32 * k);
-      g.fillStyle = p.color;
-      this.roundRect(x, p.y0, w, p.y1 - p.y0, 14);
-      g.fill();
-      g.globalAlpha = a * (0.55 + 0.45 * k);
-      g.strokeStyle = p.color;
-      g.lineWidth = 2;
-      this.roundRect(x, p.y0, w, p.y1 - p.y0, 14);
-      g.stroke();
-      if (p.label) {
-        g.globalAlpha = a * 0.95;
-        g.fillStyle = p.color;
-        g.font = `700 ${p.label.length > 2 ? 16 : 22}px ${SANS}`;
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        g.fillText(p.label, x + w / 2, (p.y0 + p.y1) / 2);
-        g.textBaseline = 'alphabetic';
-      }
+    if (mode === 'line4v' || isDeck(mode)) {
+      // a solid floor under the lanes, so the track ends at the keys instead of running through them
+      g.globalAlpha = a;
+      g.fillStyle = '#080a14';
+      g.fillRect(0, pads[0].y0 - 5, this.w, this.h - pads[0].y0 + 5);
     }
-    if (mode === 'deck6') {
-      // flick notes: swipe up on the pads
+    if (mode === 'line4v' && this.narrow) {
+      // the lanes reach the top corners here: notes come out of the dark below the pause button and combo
+      const top = g.createLinearGradient(0, 70, 0, 150);
+      top.addColorStop(0, 'rgba(6,8,16,0.94)');
+      top.addColorStop(1, 'rgba(6,8,16,0)');
+      g.globalAlpha = a;
+      g.fillStyle = top;
+      g.fillRect(0, 0, this.w, 150);
+    }
+    for (const p of pads) this.drawKey(p, a, this.glow(p.lane) * (p.icon === 'tap' ? 0.45 : 1));
+    if (flickSoon) {
+      // an arrow note is on its way: swipe up on the pads
       const colors = laneColors(mode);
-      g.globalAlpha = a * 0.95;
-      g.fillStyle = colors[6];
-      g.font = `700 15px ${SANS}`;
+      const cy = this.narrow ? 108 : 32; // above the far end of the lanes, so the keys stay visible
+      g.globalAlpha = a;
+      g.fillStyle = 'rgba(10,12,22,0.95)';
+      this.roundRect(this.w / 2 - 150, cy - 20, 300, 40, 20);
+      g.fill();
+      g.strokeStyle = colors[6];
+      g.lineWidth = 2;
+      this.roundRect(this.w / 2 - 150, cy - 20, 300, 40, 20);
+      g.stroke();
+      g.fillStyle = '#ffffff';
+      g.font = `700 17px ${SANS}`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText('▲ 화살표 노트는 위로 쓸어올리기', this.w / 2, (pads[0].y0 + pads[0].y1) / 2);
+      g.fillText('▲ 화살표 노트는 위로 쓸어올리기', this.w / 2, cy);
       g.textBaseline = 'alphabetic';
     }
     g.globalAlpha = 1;
@@ -657,7 +827,7 @@ export class Scene {
       const g = this.g;
       g.save();
       if (mode === 'line4v') g.transform(...this.fieldXf(m));
-      if (analyser && m > 0) this.drawSpectrum(analyser, m, mode);
+      if (analyser && m > 0 && !(mode === 'line4v' && this.touchUI)) this.drawSpectrum(analyser, m, mode);
       this.drawLineField(info, m, now, pW, pN, pB, pT);
       g.restore();
       if (m > 0) this.drawLaneLabels(mode, m);
@@ -666,10 +836,10 @@ export class Scene {
       this.drawOrbitField(info, m, now, pW, pN, pB, pT);
     }
 
-    if (this.touchUI && m > 0) this.drawTouchPads(mode, m);
-    if (this.mini) { this.drawPopups(popups, now); return; }
+    if (this.touchUI && m > 0) this.drawTouchPads(mode, m, mode === 'deck6' && info.notes.some((n) => n.flick && !n.judged && n.t > now && n.t < now + 3));
+    if (this.mini) { this.drawPopups(popups, now, mode); return; }
     if (m >= 1 && judge) this.drawPlayHud(info, now, judge, now >= 0);
-    this.drawPopups(popups, now);
+    this.drawPopups(popups, now, mode);
 
     // captions
     if (tau < REVEAL.morph[1] + 0.6) {
@@ -678,7 +848,7 @@ export class Scene {
       else if (tau < REVEAL.beats[0]) this.caption('② 온셋 감지 (spectral flux)', `온셋 ${Math.round(an.onsets.length * pN)}개`, fade);
       else if (tau < REVEAL.notes[0]) this.caption('③ 템포 · 비트 그리드', `${(an.bpm * clamp01(pB * 1.4)).toFixed(1)} BPM · 비트 ${Math.round(an.beats.length * pB)}개`, fade);
       else if (tau < REVEAL.morph[0]) this.caption('④ 노트 배치', `${DIFF_LABEL[info.difficulty]} · ${Math.round(info.notes.length * pT)}개`, fade);
-      else this.caption('⑤ 레벨로 변환', `${laneLabels(mode).join('   ')}`, fade);
+      else this.caption('⑤ 레벨로 변환', this.touchUI ? '' : laneLabels(mode).join('   '), fade);
     }
     this.drawStats(info, tau);
 
@@ -764,6 +934,9 @@ export class Scene {
     const an = info.an;
     const s = this.strip();
     const L = this.lineGeom(info.mode);
+    const len = this.fieldLen(info.mode);
+    // the lanes fill a phone screen, so the analysis drawn behind the notes has to step back
+    const behind = info.mode === 'line4v' && this.touchUI ? 0.4 : 1;
     const songNow = m < 1 ? -LEAD_IN : now;
     // x(t): strip mapping -> play mapping, interpolated in log scale of px/sec.
     const ppsA = (s.x1 - s.x0) / an.duration;
@@ -774,7 +947,7 @@ export class Scene {
     const cy = lerp(s.cy, (L.top + L.bottom) / 2, m);
     const amp = lerp(s.halfH, (L.bottom - L.top) / 2, m);
     const tVis0 = Math.max(0, originT - (originX + 20) / pps);
-    const tVis1 = Math.min(an.duration * pW, originT + (this.w - originX + 20) / pps);
+    const tVis1 = Math.min(an.duration * pW, originT + (len - originX + 20) / pps);
 
     // lanes
     const colors = laneColors(info.mode);
@@ -786,13 +959,13 @@ export class Scene {
         const k = this.glow(l) * m;
         if (k <= 0) continue;
         const y = drum ? L.top : L.top + l * L.laneH;
-        const len = L.pps * APPROACH[info.mode] * 0.55;
-        const grd = g.createLinearGradient(L.hitX, 0, L.hitX + len, 0);
+        const beam = L.pps * APPROACH[info.mode] * 0.55;
+        const grd = g.createLinearGradient(L.hitX, 0, L.hitX + beam, 0);
         grd.addColorStop(0, colors[l]);
         grd.addColorStop(1, 'rgba(0,0,0,0)');
         g.fillStyle = grd;
         g.globalAlpha = 0.38 * k;
-        g.fillRect(L.hitX - 12, y + 2, len + 12, L.laneH - 4);
+        g.fillRect(L.hitX - 12, y + 2, beam + 12, L.laneH - 4);
         g.globalAlpha = k;
         if (drum) {
           // low = filled disc, high = ring, like the hit circle
@@ -816,7 +989,7 @@ export class Scene {
     if (tVis1 > tVis0) {
       const cols = Math.max(2, Math.floor((X(tVis1) - X(tVis0)) / 2));
       g.fillStyle = COLORS.wave;
-      g.globalAlpha = lerp(0.9, 0.35, m);
+      g.globalAlpha = lerp(0.9, 0.35 * behind, m);
       this.waveCols(an, tVis0, tVis1, cols, (t, mn, mx) => {
         const x = X(t);
         g.fillRect(x, cy - mx * amp, 1.6, (mx - mn) * amp + 1);
@@ -829,7 +1002,7 @@ export class Scene {
       const t1 = Math.min(an.duration * pN, tVis1 / Math.max(pW, 1e-6));
       const base = lerp(s.novBase, L.bottom, m);
       const hN = lerp(s.novH, L.laneH * 0.8, m);
-      g.globalAlpha = lerp(1, 0.25, m);
+      g.globalAlpha = lerp(1, behind < 1 ? 0 : 0.25, m);
       g.strokeStyle = COLORS.novelty;
       g.lineWidth = 1.4;
       g.beginPath();
@@ -864,7 +1037,7 @@ export class Scene {
         const b = an.beats[i];
         if (b > an.duration * pB) break;
         const x = X(b);
-        if (x < -2 || x > this.w + 2) continue;
+        if (x < -2 || x > len + 2) continue;
         g.globalAlpha = (i % 4 === 0 ? 0.35 : 0.15) * (m > 0 ? 1 : 1);
         g.lineWidth = i % 4 === 0 ? 1.5 : 1;
         g.beginPath();
@@ -886,7 +1059,7 @@ export class Scene {
         if (noteGone(n)) continue; // hit notes vanish at once
         const x = X(n.t);
         const xe = X(n.end);
-        if (xe < -30 || x > this.w + 30) continue;
+        if (xe < -30 || x > len + 30) continue;
         const y = lerp(rowTop - n.lane * 9, this.laneY(info.mode, L, n.lane), m);
         const r = baseR * (n.big ? 1.45 : 1);
         const color = n.kind === 'roll' ? rollColor() : colors[n.lane];
@@ -1152,7 +1325,7 @@ export class Scene {
           g.textAlign = 'center';
           const lx = O.cx + Math.cos(a) * (O.R - 26);
           const ly = O.cy + Math.sin(a) * (O.R - 26) + 5;
-          g.fillText(laneLabels('orbit3')[l], lx, ly);
+          if (!this.touchUI) g.fillText(laneLabels('orbit3')[l], lx, ly);
         }
       }
       g.globalAlpha = 1;
@@ -1560,11 +1733,11 @@ export class Scene {
     this.drawBlade(a);
 
     // hint under the grid
-    g.fillStyle = COLORS.dim;
-    g.font = `600 13px ${SANS}`;
+    g.fillStyle = COLORS.soft;
+    g.font = `600 16px ${SANS}`;
     g.textAlign = 'center';
     g.globalAlpha = a;
-    g.fillText('마우스 버튼을 누른 채, 노트가 도착할 때 화살표 방향으로 그어 베세요', G.cx, cell(0, 2.5).y + 24);
+    if (!this.touchUI) this.outlined('마우스 버튼을 누른 채, 노트가 도착할 때 화살표 방향으로 그어 베세요', G.cx, cell(0, 2.5).y + 24);
     g.globalAlpha = 1;
   }
 
@@ -1574,7 +1747,9 @@ export class Scene {
    */
   private deckGeom() {
     const Wn = Math.min(this.w * 0.86, 1200);
-    return { cx: this.w / 2, hy: this.h * 0.8, vy: this.h * 0.02, Wn };
+    // touch: always leave room for the pads under the hit line (phone on its side)
+    const hy = this.touchUI ? Math.min(this.h * 0.8, this.h - 116 - Math.max(18, this.h * 0.055) / 2) : this.h * 0.8;
+    return { cx: this.w / 2, hy, vy: this.h * 0.02, Wn };
   }
 
   private drawDeckField(src: { notes: PlayNote[]; mode: Mode }, now: number, a: number): void {
@@ -1783,9 +1958,9 @@ export class Scene {
     // key labels under the bar (the touch pads take their place on a touch screen)
     if (this.touchUI) { g.globalAlpha = 1; return; }
     const labels = laneLabels('deck6');
-    g.globalAlpha = a * 0.8;
-    g.fillStyle = COLORS.dim;
-    g.font = `600 14px ${MONO}`;
+    g.globalAlpha = a;
+    g.fillStyle = COLORS.text;
+    g.font = `700 17px ${MONO}`;
     g.textAlign = 'center';
     for (let l = 0; l < 6; l++) g.fillText(labels[l], xOf(l + 0.5, 1), yb + barH / 2 + 20);
     g.fillStyle = accent;
@@ -2091,8 +2266,8 @@ export class Scene {
     // combo + accuracy
     if (!showCombo) {
       // count-in digit is drawn in this spot
-    } else if (isDeck(info.mode)) {
-      // big combo number at the right of the track
+    } else if (isDeck(info.mode) && this.w * 0.1 > Math.min(96, this.h * 0.12) * 0.95) {
+      // big combo number at the right of the track, where three digits fit
       const x = this.w * 0.9;
       const y = this.h * 0.42;
       g.textAlign = 'center';
@@ -2105,39 +2280,41 @@ export class Scene {
       g.font = `800 ${Math.round(Math.min(96, this.h * 0.12))}px ${SANS}`;
       g.fillText(`${judge.combo}`, x, y);
       g.shadowBlur = 0;
-      g.fillStyle = COLORS.dim;
-      g.font = `13px ${SANS}`;
-      g.fillText(`정확도 ${(sum.accuracy * 100).toFixed(1)}%`, x, y + 24);
-    } else if (isLineMode(info.mode) || info.mode === 'path1' || isSlash(info.mode)) {
+      g.fillStyle = COLORS.soft;
+      g.font = `600 17px ${SANS}`;
+      this.outlined(`정확도 ${(sum.accuracy * 100).toFixed(1)}%`, x, y + 30);
+    } else if (isLineMode(info.mode) || info.mode === 'path1' || isSlash(info.mode) || isDeck(info.mode)) {
       g.textAlign = 'right';
       g.fillStyle = COLORS.text;
-      g.font = `700 34px ${MONO}`;
-      g.fillText(`${judge.combo}`, this.w - 28, 54);
-      g.fillStyle = COLORS.dim;
-      g.font = `13px ${SANS}`;
-      g.fillText(`콤보 · 정확도 ${(sum.accuracy * 100).toFixed(1)}%`, this.w - 28, 74);
+      g.font = `800 50px ${MONO}`;
+      this.outlined(`${judge.combo}`, this.w - 20, 54);
+      const cw = g.measureText(`${judge.combo}`).width;
+      g.fillStyle = COLORS.soft;
+      g.font = `600 17px ${SANS}`;
+      this.outlined('콤보', this.w - 28 - cw, 54);
+      this.outlined(`정확도 ${(sum.accuracy * 100).toFixed(1)}%`, this.w - 20, 80);
     } else {
       const O = this.orbitGeom();
       g.textAlign = 'center';
       g.fillStyle = COLORS.text;
-      g.font = `700 ${Math.round(O.Rc * 0.42)}px ${MONO}`;
-      g.fillText(`${judge.combo}`, O.cx, O.cy + O.Rc * 0.12);
-      g.fillStyle = COLORS.dim;
-      g.font = `${Math.round(O.Rc * 0.13)}px ${SANS}`;
-      g.fillText(`콤보 · ${(sum.accuracy * 100).toFixed(1)}%`, O.cx, O.cy + O.Rc * 0.36);
+      g.font = `800 ${Math.round(Math.max(36, O.Rc * 0.5))}px ${MONO}`;
+      this.outlined(`${judge.combo}`, O.cx, O.cy + O.Rc * 0.12);
+      g.fillStyle = COLORS.soft;
+      g.font = `600 ${Math.round(Math.max(14, O.Rc * 0.16))}px ${SANS}`;
+      this.outlined(`${(sum.accuracy * 100).toFixed(1)}%`, O.cx, O.cy + O.Rc * 0.12 + Math.max(20, O.Rc * 0.26));
     }
 
     // timing meter: last 24 hits on a -good..+good axis
-    const mw = Math.min(420, this.w * 0.5);
+    const mw = Math.min(420, this.w - 32); // wide enough for its three labels on a phone
     const mx = this.w / 2 - mw / 2;
     const my = this.h - 44;
     const W = WINDOWS_MS.good;
     const X = (ms: number) => mx + ((ms + W) / (2 * W)) * mw;
-    g.fillStyle = 'rgba(255,255,255,0.06)';
+    g.fillStyle = 'rgba(255,255,255,0.12)';
     g.fillRect(mx, my - 8, mw, 16);
-    g.fillStyle = 'rgba(127,200,255,0.12)';
+    g.fillStyle = 'rgba(127,200,255,0.2)';
     g.fillRect(X(-WINDOWS_MS.great), my - 8, X(WINDOWS_MS.great) - X(-WINDOWS_MS.great), 16);
-    g.fillStyle = 'rgba(127,247,212,0.16)';
+    g.fillStyle = 'rgba(127,247,212,0.26)';
     g.fillRect(X(-WINDOWS_MS.perfect), my - 8, X(WINDOWS_MS.perfect) - X(-WINDOWS_MS.perfect), 16);
     g.fillStyle = COLORS.text;
     g.fillRect(X(0) - 1, my - 12, 2, 24);
@@ -2148,17 +2325,18 @@ export class Scene {
       g.fillRect(X(Math.max(-W, Math.min(W, h.errMs))) - 1.5, my - 9, 3, 18);
     });
     g.globalAlpha = 1;
-    g.font = `11px ${MONO}`;
-    g.fillStyle = COLORS.dim;
+    g.font = `600 14px ${SANS}`;
+    g.fillStyle = COLORS.soft;
     g.textAlign = 'left';
-    g.fillText(`-${W}ms 빠름`, mx, my + 24);
+    this.outlined('빠름', mx, my + 26);
     g.textAlign = 'right';
-    g.fillText(`늦음 +${W}ms`, mx + mw, my + 24);
+    this.outlined('늦음', mx + mw, my + 26);
     if (recent.length) {
       const avg = recent.reduce((a, h) => a + h.errMs, 0) / recent.length;
       g.textAlign = 'center';
       g.fillStyle = COLORS.text;
-      g.fillText(`최근 평균 ${avg >= 0 ? '+' : ''}${avg.toFixed(1)}ms`, this.w / 2, my + 24);
+      g.font = `700 14px ${SANS}`;
+      this.outlined(`최근 평균 ${avg >= 0 ? '+' : ''}${avg.toFixed(1)}ms`, this.w / 2, my + 26);
     }
     // progress
     const p = Math.max(0, Math.min(1, now / info.an.duration));
@@ -2170,16 +2348,21 @@ export class Scene {
 
   popupPos(info: SongInfo, ev: HitEvent): [number, number] {
     if (info.mode === 'path1') return [this.w / 2, this.h * 0.3];
-    if (isSlash(info.mode)) return [this.w / 2, this.slashGeom().cy - this.slashGeom().C * 1.9];
+    if (isSlash(info.mode)) {
+      // clear of the incoming notes: on a phone there is room under the grid
+      const G = this.slashGeom();
+      return [this.w / 2, this.narrow ? G.cy + G.C * 1.5 + 60 : G.cy - G.C * 1.9];
+    }
     if (isDeck(info.mode)) return [this.w / 2, this.deckGeom().hy - this.h * 0.2];
     if (isLineMode(info.mode)) {
       const L = this.lineGeom(info.mode);
-      if (isDrum(info.mode)) return [L.hitX + L.laneH * 0.6, L.top - 70];
+      if (isDrum(info.mode)) return [L.hitX + L.laneH * 0.6, L.top - 96];
       return this.fieldToScreen(info.mode, 1, L.hitX + 60, L.top + (ev.note.lane + 0.5) * L.laneH);
     }
+    // under the ring, not on the spot where the next note arrives
     const O = this.orbitGeom();
-    const a = this.noteAngle(info.mode, ev.note, ev.note.t, info.an.bpm);
-    return [O.cx + Math.cos(a) * O.R * 1.25, O.cy + Math.sin(a) * O.R * 1.25];
+    if (this.flat) return [O.cx + O.R + 60, O.cy - O.R * 0.8];
+    return [O.cx, Math.min(O.cy + O.R + 52, this.touchUI ? this.padTop() - 26 : this.h - 84)];
   }
 
   makePopup(info: SongInfo, ev: HitEvent): Popup {
@@ -2197,19 +2380,24 @@ export class Scene {
     return { text: GRADE_LABEL[ev.grade], sub, color: COLORS.grade[ev.grade], x, y, born: ev.at };
   }
 
-  private drawPopups(popups: Popup[], now: number): void {
+  private drawPopups(popups: Popup[], now: number, mode: Mode): void {
     const g = this.g;
-    for (const p of popups) {
+    // smaller where the words lie over the lanes
+    const size = mode === 'line4v' ? (this.narrow ? 18 : 20) : isDeck(mode) ? 22 : 26;
+    for (let i = 0; i < popups.length; i++) {
+      const p = popups[i];
       const age = now - p.born;
       if (age < 0 || age > 0.6) continue;
-      g.globalAlpha = 1 - age / 0.6;
+      // only the newest result of a spot is shown, so words never pile up
+      if (popups.some((q, j) => j > i && Math.abs(q.x - p.x) < 50 && Math.abs(q.y - p.y) < 20)) continue;
+      g.globalAlpha = Math.min(1, (0.6 - age) / 0.3);
       g.textAlign = 'center';
       g.fillStyle = p.color;
-      g.font = `700 18px ${SANS}`;
-      g.fillText(p.text, p.x, p.y - age * 30);
+      g.font = `800 ${size}px ${SANS}`;
+      this.outlined(p.text, p.x, p.y - age * 30);
       if (p.sub) {
-        g.font = `13px ${MONO}`;
-        g.fillText(p.sub, p.x, p.y - age * 30 + 17);
+        g.font = `700 ${size > 20 ? 15 : 13}px ${MONO}`;
+        this.outlined(p.sub, p.x, p.y - age * 30 + size * 0.8);
       }
     }
     g.globalAlpha = 1;

@@ -632,7 +632,7 @@ function stagePress(lane: number, slot: number, timeStamp: number, dir?: number)
   } else if (lastBig && lastBig.ev.note.lane === lane && lastBig.slot !== slot && t - lastBig.ev.at < 0.08) {
     // the other hand on a big drum note
     const p = scene.makePopup(info, lastBig.ev);
-    popups.push({ ...p, text: '양손!', sub: '', y: p.y - 26, born: t });
+    popups.push({ ...p, text: '양손!', sub: '', y: p.y - 30, born: t });
     lastBig = null;
   }
 }
